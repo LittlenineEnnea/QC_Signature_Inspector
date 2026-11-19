@@ -356,7 +356,8 @@ def _entropy(data):
     if not data:
         return 0.0
     n = len(data)
-    return -sum((v / n) * math.log2(v / n) for v in collections.Counter(data).values())
+    # max() keeps an all-one-byte file at 0.0 rather than printing "-0.0000"
+    return max(0.0, -sum((v / n) * math.log2(v / n) for v in collections.Counter(data).values()))
 
 def _ascii(b):
     return ''.join(chr(x) if 32 <= x < 127 else '.' for x in b)
@@ -382,12 +383,9 @@ def diagnose_not_elf(data):
     return None
 
 # --- sw_id -> image name ------------------------------------------------------
-# qualcomm assigns sw_id per chipset family, so the table is keyed by soc hw
-# version - the value a v7/v8 hash table segment carries in its qti/oem metadata,
-# which lets the right table be picked from the image itself.
-#
-# pre-tme chipsets: sign_id/sw_id pairs from sectools
-# config/<chipset>/<chipset>_secimage.xml (86 chipset configs, sm8350-era tree).
+# sw_id meaning is per chipset family, so these are keyed by the soc version the
+# image's own metadata carries. pre-tme: sign_id/sw_id from sectools
+# config/<chipset>/<chipset>_secimage.xml (86 configs, sm8350-era tree).
 SW_ID_LEGACY = {
     0x00: "sbl1 / xbl / aboot", 0x01: "mba", 0x02: "modem / mcfg", 0x03: "prog_firehose / vip",
     0x04: "adsp / lpass", 0x05: "devcfg", 0x06: "sp_mcp / spss", 0x07: "tz / qsee",
@@ -403,31 +401,148 @@ SW_ID_LEGACY = {
     0x33: "dbt", 0x38: "bt_patch", 0x39: "smss", 0x3a: "tools_fv", 0x3b: "quantum_fv",
     0x3c: "quest_fv", 0x43: "usbfw", 0x44: "cdsp1", 0x45: "adsp_lite", 0x200: "dbgp"}
 
-# tme-era chipsets (hash table segment v7/v8). names are verbatim <image id=...>
-# from each chipset's sectools security_profile.xml. the ids below are the ones
-# those profiles agree on; SW_ID_SOC carries what a single chipset adds or renames.
+# tme era (hash seg v7/v8). 7 profiles agree on all but 9 of 81 ids; SW_ID_SOC
+# holds the exceptions. an entry here is frozen once set - a new profile may add
+# an id but never reword one, or past decodes would shift under it.
 SW_ID_TME = {
-    0x02: "MPSS", 0x03: "DEVICE-PROGRAMMER", 0x04: "ADSP", 0x05: "TZ-DEVCFG",
-    0x07: "TZ", 0x09: "UEFI", 0x0c: "TZ-APP-OEM / TZ-APP-QTI", 0x0d: "WCNSS",
-    0x0e: "VENUS-FW", 0x12: "WLAN-USER-PD", 0x14: "GPU-MICRO-CODE", 0x15: "QHEE",
-    0x17: "CDSP", 0x1a: "VIP", 0x1b: "EFS-TAR", 0x1c: "ABL", 0x1d: "IPA-FW",
-    0x1e: "TZ-TEE", 0x1f: "CMNLIB", 0x20: "SHRM", 0x21: "AOP", 0x22: "OEM-MISC",
-    0x23: "QTI-MISC", 0x24: "QUPV3", 0x25: "XBL-CONFIG", 0x27: "UEFIFV",
-    0x28: "NPU-FW", 0x2a: "IP-PROTECTOR", 0x2b: "SEC-ELF", 0x2e: "EVA-FW",
-    0x2f: "MLVM", 0x31: "CPUCP", 0x32: "APPS-CPU-GUEST-OS", 0x34: "CAMERA-FW",
-    0x35: "TME-FW", 0x36: "XBL-SC", 0x3d: "AOP-CONFIG", 0x3e: "RFC", 0x40: "MCFG",
-    0x42: "XBL-RAM-DUMP", 0x4c: "OEM-VM", 0x4d: "CPUSYS-VM", 0x51: "Q6-MPSS-DTB",
-    0x52: "Q6-CDSP-DTB", 0x53: "Q6-ADSP-DTB", 0x63: "MPSS-OEM-PD", 0x64: "CPUCP-DTB",
-    0x7a: "MPSS-OEM-PD-DTB", 0x7b: "BOOT-BLOCK", 0x86: "STX", 0x87: "ADSP-USER-PD",
-    0x88: "SOCCP-MISSION-MODE", 0x8e: "CAMERA-FW-1", 0x91: "PDP", 0x94: "TME-CONFIG",
-    0x95: "XBL-AC-CONFIG", 0x96: "TZ-AC-CONFIG", 0x97: "HYP-AC-CONFIG",
-    0x9c: "PDP-CDB", 0x9d: "DCP", 0x9e: "DCP-DTB", 0x9f: "SOCCP-DTB",
-    0xa1: "TZ-QTI-CONFIG", 0x200: "DEBUG-POLICY"}
+    0x02: 'MPSS', 0x03: 'DEVICE-PROGRAMMER', 0x04: 'ADSP', 0x05: 'TZ-DEVCFG',
+    0x06: 'MCP-OEM / MCP-QTI', 0x07: 'TZ', 0x08: 'SPU-APP-QTI / SPU-APP-OEM', 0x09: 'UEFI',
+    0x0c: 'TZ-APP-OEM / TZ-APP-QTI', 0x0d: 'WCNSS', 0x0e: 'VENUS-FW', 0x12: 'WLAN-USER-PD',
+    0x14: 'GPU-MICRO-CODE', 0x15: 'QHEE', 0x17: 'CDSP', 0x18: 'SLPI-SSC-SENSORS-FW',
+    0x1a: 'VIP', 0x1b: 'EFS-TAR', 0x1c: 'ABL', 0x1d: 'IPA-FW', 0x1e: 'TZ-TEE', 0x1f: 'CMNLIB',
+    0x20: 'SHRM', 0x21: 'AOP', 0x22: 'OEM-MISC', 0x23: 'QTI-MISC', 0x24: 'QUPV3',
+    0x25: 'XBL-CONFIG', 0x27: 'UEFIFV', 0x28: 'NPU-FW', 0x2a: 'IP-PROTECTOR', 0x2b: 'SEC-ELF',
+    0x2d: 'IPA-MICRO-CODE', 0x2e: 'EVA-FW', 0x2f: 'MLVM', 0x31: 'CPUCP',
+    0x32: 'APPS-CPU-GUEST-OS', 0x34: 'CAMERA-FW', 0x35: 'TME-FW', 0x36: 'XBL-SC',
+    0x3d: 'AOP-CONFIG', 0x3e: 'RFC', 0x40: 'MCFG', 0x41: 'XBL-SC-EXTENSION',
+    0x42: 'XBL-RAM-DUMP', 0x4c: 'OEM-VM',
+    0x4d: 'CPUSYS-VM', 0x51: 'Q6-MPSS-DTB', 0x52: 'Q6-CDSP-DTB', 0x53: 'Q6-ADSP-DTB',
+    0x63: 'MPSS-OEM-PD', 0x64: 'CPUCP-DTB', 0x7a: 'MPSS-OEM-PD-DTB', 0x7b: 'BOOT-BLOCK',
+    0x86: 'STX', 0x87: 'ADSP-USER-PD', 0x88: 'SOCCP-MISSION-MODE', 0x89: 'SOCCP-DEBUG',
+    0x8a: 'SOCCP-OEM-DCD', 0x8e: 'CAMERA-FW-1', 0x91: 'PDP', 0x93: 'UEFI-DTB',
+    0x94: 'TME-CONFIG', 0x95: 'XBL-AC-CONFIG', 0x96: 'TZ-AC-CONFIG', 0x97: 'HYP-AC-CONFIG',
+    0x9c: 'PDP-CDB', 0x9d: 'DCP', 0x9e: 'DCP-DTB', 0x9f: 'SOCCP-DTB', 0xa1: 'TZ-QTI-CONFIG',
+    0xc1: 'PVMFW', 0xc2: 'BL31', 0xc6: 'HYP-CONFIG', 0xc7: 'PMIC-PSI', 0xca: 'QECP-DEBUG',
+    0xcb: 'QECP-OEM-DCD', 0xcf: 'DCB', 0xd0: 'VP-FW', 0xd8: 'VP-FW-MINI', 0x200: 'DEBUG-POLICY',
+}
+
+
+# chipsets whose sw_ids come from sectools config/<chipset>/<chipset>_secimage.xml
+# (28 of them, frozen here so naming never needs sectools installed). they agree
+# on most ids: 54 distinct ids here, with 72 per-chipset exceptions in SW_ID_SOC.
+SW_ID_SECIMAGE = {
+    0x00: 'xbl', 0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem',
+    0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
+    0x06: 'sp_mcp / sp_mcp_qti', 0x07: 'tz', 0x08: 'sp_apps_qti', 0x09: 'uefi', 0x0a: 'rpm',
+    0x0b: 'xbl_sec', 0x0c: '25 ids incl cppf, dhsecapp, featenabler', 0x0d: 'wcnss',
+    0x0e: 'venus', 0x10: 'dolby', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi',
+    0x14: 'gfx_microcode', 0x15: 'hyp', 0x16: 'pmic', 0x17: 'cdsp', 0x18: 'slpi',
+    0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
+    0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
+    0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth',
+    0x2b: 'secelf', 0x2d: 'ipa_uc', 0x2e: 'cvp', 0x2f: 'mlvm', 0x30: 'dam_mod', 0x31: 'cpucp',
+    0x32: 'guestos', 0x38: 'bt_patch', 0x39: 'smss', 0x3a: 'tools_fv', 0x3b: 'quantum_fv',
+    0x3c: 'quest_fv', 0x43: 'usbfw', 0x44: 'cdsp1', 0x45: 'adsp_lite', 0x200: 'dbgp / dbgp_dbl',
+}
+
+# chipset -> only the ids it names differently from its family table.
+# key is the soc_hw_version (tme, 0xa0xx) or soc_vers (pre-tme) the image carries.
+SW_ID_SOC = {
+    '0x2013': {  # 9205
+        0x00: 'sbl', 0x02: 'mcfg_hw / mcfg_sw / modem / modem_tiny',
+        0x03: 'prog_firehose_nand / vip', 0x09: 'appsboot',
+        0x0c: 'haventkn / keymaster / sampleapp32 / securemm', 0x1f: 'cmnlib',
+    },
+    '0x2014': {  # qcs405
+        0x00: 'xbl / xbl_nand',
+        0x03: 'prog_firehose_ddr / prog_firehose_nand / prog_firehouse_lite / vip',
+        0x0c: '10 ids incl dhsecapp, haventkn, keymaster', 0x10: 'dolby / dolby_no_sec',
+        0x1f: 'cmnlib / cmnlib64 / cmnlib64_dbl / cmnlib_dbl',
+    },
+    '0x2017': {  # ipq6018
+        0x00: 'xbl / xbl_nand', 0x04: 'lpass_q6', 0x09: 'appsbl',
+        0x0c: 'sampleapp32 / sampleapp64', 0x0d: 'wcss_q6', 0x15: 'qhee', 0x17: 'hlos',
+    },
+    '0x400d': { 0x00: 'wlan', 0x01: 'bdf', },  # qcn90xx
+    '0x6002': {  # sdx24
+       
+        0x00: 'sbl1 / sbl1_hash_128b_align / sbl1_hash_64b_align / sbl1_nand / sbl1_nand_hash_128b_align',
+        0x03: 'prog_firehose',
+        0x0c: 'haventkn / keymaster / sampleapp32 / sampleapp64 / smpcpyap',
+    },
+    '0x6003': {  # sm8150
+        0x06: 'sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2 / spss1t / spss2t',
+        0x0c: '27 ids incl cppf, dhsecapp, fingerpr', 0x2a: 'face_auth / ipprotector',
+    },
+    '0x6005': {  # sdm670
+        0x03: 'prog_firehose_ddr / prog_firehose_lite / vip',
+        0x0c: '18 ids incl cppf, dhsecapp, haventkn', 0x27: 'uefifv',
+    },
+    '0x6006': { 0x0c: '18 ids incl dhsecapp, haventkn, hdcp1', },  # sc8180x
+    '0x6007': { 0x0c: '16 ids incl cppf, hdcp1, hdcp2p2', },  # sm6150
+    '0x6008': {  # KONA / SM8250
+        0x02: 'modem', 0x03: 'prog_firehose_ddr / prog_firehose_lite / vip',
+        0x06: 'sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2',
+        0x0c: 'qtee app - 26 ids incl keymaster, widevine, storsec', 0x27: 'uefifv / imagefv',
+        0x2a: 'ipprotector',
+    },
+    '0x6009': {  # sdm670
+        0x03: 'prog_firehose_ddr / prog_firehose_lite / vip',
+        0x0c: '18 ids incl cppf, dhsecapp, haventkn', 0x27: 'uefifv',
+    },
+    '0x600b': {  # sdx55
+        0x00: 'sbl1 / sbl1_nand', 0x02: 'mcfg_hw / mcfg_sw / modem / qdsp6sw',
+        0x03: 'prog_firehose',
+        0x0c: 'haventkn / keymaster / sampleapp32 / sampleapp64 / smpcpyap', 0x0e: 'apps',
+    },
+    '0x600c': { 0x0c: '23 ids incl cppf, fingerpr, gptest', },  # sm7150
+    '0x600d': { 0x0c: '28 ids incl connsec, cppf, dhsecapp', },  # fraser / saipan
+    '0x600e': { 0x0c: '27 ids incl cppf, dhsecapp, featenabler', 0x0e: 'apps / venus', },  # rennell / sc7180
+    '0x600f': {  # LAHAINA / SM8350
+        0x02: 'modem / mcfg_hw / mcfg_sw', 0x03: 'prog_firehose_ddr / prog_firehose_lite / vip',
+        0x06: 'sp_mcp_qti / sp_mcp_v1 / spss1t', 0x08: 'sp_apps_qti / sp_apps',
+        0x0c: 'qtee app - 28 ids incl keymaster, widevine, storsec', 0x27: 'uefifv / imagefv',
+        0x2a: 'ipprotector',
+    },
+    '0x6012': { 0x0c: '26 ids incl cppf, dhsecapp, featenabler', },  # bitra
+    '0x6013': {  # chitwan
+        0x00: 'sbl1 / sbl1_nand', 0x03: 'prog_firehose / vip',
+        0x0c: 'sampleapp32 / sampleapp64 / smpcpyap', 0x0e: 'apps',
+    },
+    '0x6014': {  # makena
+        0x06: 'sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2 / spss1t', 0x08: 'sp_apps / sp_apps_qti',
+        0x0c: '26 ids incl cppf, dhsecapp, featenabler', 0x2a: 'ipprotector',
+    },
+    '0x6016': {  # olympic
+        0x03: 'prog_firehose', 0x0c: 'sampleapp32 / sampleapp64 / smpcpyap', 0x0e: 'apps',
+    },
+    '0x6017': { 0x2a: 'face_auth / ipprotector', },  # cedros
+    '0x6018': { 0x0c: '24 ids incl cppf, dhsecapp, featenabler', },  # kodiak
+    '0x9001': { 0x0c: '18 ids incl cppf, haventkn, hdcp1', },  # nicobar
+    '0x9002': { 0x0c: '18 ids incl cppf, haventkn, hdcp1', },  # kamorta
+    '0xa001': { 0x0c: 'TZ-APP-OEM / TZ-APP-OEM-BACKWARDS-COMPATIBLE / TZ-APP-QTI', },  # WAIPIO / SM8450
+    '0xa010': {  # CLARENCE / SM4450
+        0x06: 'MCP-OEM', 0x0c: 'TZ-APP-OEM / TZ-APP-OEM-BACKWARDS-COMPATIBLE / TZ-APP-QTI',
+        0x0d: 'WPSS / WCNSS',
+    },
+    '0xa004': {  # FILLMORE / SM7450
+        0x06: 'MCP-OEM', 0x0c: 'TZ-APP-OEM / TZ-APP-OEM-BACKWARDS-COMPATIBLE / TZ-APP-QTI',
+        0x0d: 'WPSS / WCNSS',
+    },
+    '0xa005': {  # NETRANI / SM6450
+        0x06: 'MCP-OEM', 0x0c: 'TZ-APP-OEM / TZ-APP-OEM-BACKWARDS-COMPATIBLE / TZ-APP-QTI',
+        0x0d: 'WPSS / WCNSS',
+    },
+    '0xa013': { 0x0d: 'WPSS', },  # PALAWAN / SM8635, SM7675
+    '0xa01b': { 0x08: 'SPU-APP-OEM / SPU-APP-QTI', },  # KAANAPALI / SM8850
+}
 
 # soc hw version -> chipset. this is the value a v7/v8 hash table segment carries
 # in its qti/oem metadata, and it keys every per-soc table in this file.
 SOC_NAMES = {
-    '0xa003': "KAILUA / SM8550", '0xa00c': "LANAI / SM8650",
+    '0xa001': "WAIPIO / SM8450", '0xa003': "KAILUA / SM8550",
+    '0xa004': "FILLMORE / SM7450", '0xa005': "NETRANI / SM6450",
+    '0xa00c': "LANAI / SM8650", '0xa010': "CLARENCE / SM4450",
     '0xa012': "PAKALA / SM8750", '0xa013': "PALAWAN / SM8635, SM7675",
     '0xa01b': "KAANAPALI / SM8850", '0xa022': "MOLOKAI / SM8845",
     '0xa023': "HAWI / SM8975", '0xa02a': "MAILI / SM8950"}
@@ -449,300 +564,9 @@ SOC_VERS_NAMES = {
     '0x7001': "qtang2", '0x9001': "nicobar", '0x9002': "kamorta", '0x9003': "agatti",
     '0x9004': "mannar"}
 
-# ids a chipset adds to, or renames in, SW_ID_TME (pre-tme chipsets carry a complete
-# list of their own instead, since SW_ID_TME does not apply to them)
-SW_ID_SOC = {
-    # kona / SM8250, from sm8250_secimage.xml
-    '0x6008': {
-        0x00: "xbl", 0x02: "modem", 0x03: "prog_firehose_ddr / prog_firehose_lite / vip",
-        0x04: "adsp", 0x05: "devcfg", 0x06: "sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2",
-        0x07: "tz", 0x08: "sp_apps_qti", 0x0b: "xbl_sec",
-        0x0c: "qtee app - 26 ids incl keymaster, widevine, storsec",
-        0x0e: "venus", 0x11: "sti", 0x12: "wlan", 0x13: "acpi", 0x14: "gfx_microcode",
-        0x15: "hyp", 0x17: "cdsp", 0x18: "slpi", 0x1b: "efs_tar", 0x1c: "abl",
-        0x1d: "ipa_fw", 0x1e: "tz_tee", 0x1f: "cmnlib / cmnlib64", 0x20: "shrm",
-        0x21: "aop", 0x22: "multi_image", 0x24: "qupv3", 0x25: "xbl_config",
-        0x27: "uefifv / imagefv", 0x28: "npu", 0x2a: "ipprotector", 0x2d: "ipa_uc",
-        0x2e: "cvp", 0x2f: "mlvm", 0x31: "cpucp"},
-    # lahaina / SM8350, from lahaina_secimage.xml
-    '0x600f': {
-        0x00: "xbl", 0x02: "modem / mcfg_hw / mcfg_sw",
-        0x03: "prog_firehose_ddr / prog_firehose_lite / vip", 0x04: "adsp",
-        0x05: "devcfg", 0x06: "sp_mcp_qti / sp_mcp_v1 / spss1t", 0x07: "tz",
-        0x08: "sp_apps_qti / sp_apps", 0x0b: "xbl_sec",
-        0x0c: "qtee app - 28 ids incl keymaster, widevine, storsec",
-        0x0e: "venus", 0x11: "sti", 0x12: "wlan", 0x13: "acpi", 0x14: "gfx_microcode",
-        0x15: "hyp", 0x17: "cdsp", 0x18: "slpi", 0x1b: "efs_tar", 0x1c: "abl",
-        0x1d: "ipa_fw", 0x1e: "tz_tee", 0x1f: "cmnlib / cmnlib64", 0x20: "shrm",
-        0x21: "aop", 0x22: "multi_image", 0x24: "qupv3", 0x25: "xbl_config",
-        0x27: "uefifv / imagefv", 0x28: "npu", 0x2a: "ipprotector", 0x2d: "ipa_uc",
-        0x2e: "cvp", 0x2f: "mlvm", 0x31: "cpucp", 0x32: "guestos",
-        0x200: "dbgp / dbgp_dbl"},
-    '0xa013': {0x0d: "WPSS", 0x2d: "IPA-MICRO-CODE"},
-    '0xa01b': {0x06: "MCP-OEM / MCP-QTI", 0x08: "SPU-APP-OEM / SPU-APP-QTI",
-               0x89: "SOCCP-DEBUG", 0x8a: "SOCCP-OEM-DCD", 0xc1: "PVMFW"},
-    '0xa023': {0x93: "UEFI-DTB", 0xc2: "BL31", 0xc6: "HYP-CONFIG", 0xc7: "PMIC-PSI",
-               0xca: "QECP-DEBUG", 0xcb: "QECP-OEM-DCD", 0xcf: "DCB", 0xd0: "VP-FW",
-               0xd8: "VP-FW-MINI"}}
 
-# every other chipset, taken verbatim out of the 86
-# config/<chipset>/<chipset>_secimage.xml files sectools ships (sm8350-era tree)
-# and frozen here, so naming a sw_id never needs sectools to be installed.
-SW_ID_SOC_CONFIGS = {
-    # 9205
-    '0x2013': {
-        0x00: 'sbl', 0x02: 'mcfg_hw / mcfg_sw / modem / modem_tiny',
-        0x03: 'prog_firehose_nand / vip', 0x05: 'devcfg', 0x07: 'tz', 0x09: 'appsboot', 0x0a: 'rpm',
-        0x0b: 'xbl_sec', 0x0c: 'haventkn / keymaster / sampleapp32 / securemm', 0x16: 'pmic',
-        0x1f: 'cmnlib', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x30: 'dam_mod',
-    },
-    # qcs405
-    '0x2014': {
-        0x00: 'xbl / xbl_nand',
-        0x03: 'prog_firehose_ddr / prog_firehose_nand / prog_firehouse_lite / vip', 0x04: 'adsp',
-        0x05: 'devcfg', 0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec',
-        0x0c: '10 ids incl dhsecapp, haventkn, keymaster', 0x0d: 'wcnss',
-        0x10: 'dolby / dolby_no_sec', 0x16: 'pmic', 0x17: 'cdsp', 0x1c: 'abl',
-        0x1f: 'cmnlib / cmnlib64 / cmnlib64_dbl / cmnlib_dbl', 0x22: 'multi_image',
-        0x23: 'multi_image_qti',
-    },
-    # ipq6018
-    '0x2017': {
-        0x00: 'xbl / xbl_nand', 0x04: 'lpass_q6', 0x05: 'devcfg', 0x07: 'tz', 0x09: 'appsbl',
-        0x0a: 'rpm', 0x0c: 'sampleapp32 / sampleapp64', 0x0d: 'wcss_q6', 0x15: 'qhee', 0x17: 'hlos',
-        0x1f: 'cmnlib / cmnlib64', 0x22: 'multi_image', 0x23: 'multi_image_qti',
-    },
-    # qcn90xx
-    '0x400d': {
-        0x00: 'wlan', 0x01: 'bdf',
-    },
-    # moselle
-    '0x4014': {
-        0x38: 'bt_patch',
-    },
-    # sdx24
-    '0x6002': {
-        0x00: 'sbl1 / sbl1_hash_128b_align / sbl1_hash_64b_align / sbl1_nand / sbl1_nand_hash_128b_align',
-        0x02: 'mcfg_hw / mcfg_sw / modem', 0x03: 'prog_firehose', 0x05: 'devcfg', 0x07: 'tz',
-        0x09: 'uefi', 0x0b: 'xbl_sec',
-        0x0c: 'haventkn / keymaster / sampleapp32 / sampleapp64 / smpcpyap', 0x15: 'hyp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1f: 'cmnlib / cmnlib64', 0x21: 'aop',
-        0x22: 'multi_image', 0x23: 'multi_image_qti', 0x25: 'xbl_config',
-    },
-    # sm8150
-    '0x6003': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x06: 'sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2 / spss1t / spss2t', 0x07: 'tz',
-        0x08: 'sp_apps_qti', 0x0b: 'xbl_sec', 0x0c: '27 ids incl cppf, dhsecapp, fingerpr',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp',
-        0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee',
-        0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image',
-        0x23: 'multi_image_qti', 0x24: 'qupv3', 0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-        0x28: 'npu', 0x2a: 'face_auth / ipprotector', 0x2d: 'ipa_uc',
-    },
-    # sdm670
-    '0x6005': {
-        0x00: 'xbl', 0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehose_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '18 ids incl cppf, dhsecapp, haventkn', 0x0e: 'venus',
-        0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x24: 'qupv3', 0x25: 'xbl_config', 0x27: 'uefifv',
-    },
-    # sc8180x
-    '0x6006': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x06: 'sp_mcp / sp_mcp_qti', 0x07: 'tz', 0x08: 'sp_apps_qti', 0x0b: 'xbl_sec',
-        0x0c: '18 ids incl dhsecapp, haventkn, hdcp1', 0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan',
-        0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x16: 'pmic', 0x17: 'cdsp', 0x18: 'slpi',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu',
-    },
-    # sm6150
-    '0x6007': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '16 ids incl cppf, hdcp1, hdcp2p2', 0x0e: 'venus',
-        0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-    },
-    # sdm670
-    '0x6009': {
-        0x00: 'xbl', 0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehose_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '18 ids incl cppf, dhsecapp, haventkn', 0x0e: 'venus',
-        0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x24: 'qupv3', 0x25: 'xbl_config', 0x27: 'uefifv',
-    },
-    # sdx55
-    '0x600b': {
-        0x00: 'sbl1 / sbl1_nand', 0x02: 'mcfg_hw / mcfg_sw / modem / qdsp6sw',
-        0x03: 'prog_firehose', 0x05: 'devcfg', 0x07: 'tz', 0x09: 'uefi', 0x0b: 'xbl_sec',
-        0x0c: 'haventkn / keymaster / sampleapp32 / sampleapp64 / smpcpyap', 0x0e: 'apps',
-        0x15: 'hyp', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1f: 'cmnlib / cmnlib64',
-        0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x2b: 'secelf',
-        0x200: 'dbgp / dbgp_dbl',
-    },
-    # sm7150
-    '0x600c': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '23 ids incl cppf, fingerpr, gptest', 0x0e: 'venus',
-        0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu',
-    },
-    # fraser
-    '0x600d': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '28 ids incl connsec, cppf, dhsecapp', 0x0d: 'wcnss',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp',
-        0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth',
-        0x2d: 'ipa_uc', 0x2f: 'mlvm',
-    },
-    # rennell
-    '0x600e': {
-        0x00: 'xbl', 0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec', 0x0c: '27 ids incl cppf, dhsecapp, featenabler',
-        0x0d: 'wcnss', 0x0e: 'apps / venus', 0x10: 'dolby', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi',
-        0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar',
-        0x1c: 'abl', 0x1d: 'ipa_fw', 0x1f: 'cmnlib / cmnlib64', 0x21: 'aop', 0x22: 'multi_image',
-        0x23: 'multi_image_qti', 0x24: 'qupv3', 0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-        0x28: 'npu', 0x2a: 'face_auth', 0x2d: 'ipa_uc', 0x2f: 'mlvm',
-    },
-    # bitra
-    '0x6012': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '26 ids incl cppf, dhsecapp, featenabler', 0x0d: 'wcnss',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp',
-        0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee',
-        0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image',
-        0x23: 'multi_image_qti', 0x24: 'qupv3', 0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-        0x28: 'npu', 0x2a: 'face_auth', 0x2b: 'secelf', 0x2d: 'ipa_uc', 0x2f: 'mlvm',
-        0x200: 'dbgp / dbgp_dbl',
-    },
-    # chitwan
-    '0x6013': {
-        0x00: 'sbl1 / sbl1_nand', 0x02: 'mcfg_hw / mcfg_sw / modem', 0x03: 'prog_firehose / vip',
-        0x05: 'devcfg', 0x07: 'tz', 0x09: 'uefi', 0x0b: 'xbl_sec',
-        0x0c: 'sampleapp32 / sampleapp64 / smpcpyap', 0x0e: 'apps', 0x15: 'hyp', 0x1b: 'efs_tar',
-        0x1c: 'abl', 0x1d: 'ipa_fw', 0x1f: 'cmnlib / cmnlib64', 0x21: 'aop', 0x22: 'multi_image',
-        0x23: 'multi_image_qti', 0x25: 'xbl_config', 0x2b: 'secelf', 0x200: 'dbgp / dbgp_dbl',
-    },
-    # makena
-    '0x6014': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x06: 'sp_mcp_qti / sp_mcp_v1 / sp_mcp_v2 / spss1t', 0x07: 'tz',
-        0x08: 'sp_apps / sp_apps_qti', 0x0b: 'xbl_sec',
-        0x0c: '26 ids incl cppf, dhsecapp, featenabler', 0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan',
-        0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp', 0x18: 'slpi',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x24: 'qupv3', 0x25: 'xbl_config',
-        0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'ipprotector', 0x2d: 'ipa_uc', 0x2e: 'cvp',
-        0x2f: 'mlvm', 0x31: 'cpucp', 0x32: 'guestos', 0x39: 'smss', 0x43: 'usbfw', 0x44: 'cdsp1',
-        0x45: 'adsp_lite', 0x200: 'dbgp / dbgp_dbl',
-    },
-    # olympic
-    '0x6016': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem', 0x03: 'prog_firehose', 0x05: 'devcfg',
-        0x07: 'tz', 0x09: 'uefi', 0x0b: 'xbl_sec', 0x0c: 'sampleapp32 / sampleapp64 / smpcpyap',
-        0x0e: 'apps', 0x15: 'hyp', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw',
-        0x1f: 'cmnlib / cmnlib64', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti',
-        0x25: 'xbl_config', 0x2b: 'secelf', 0x3a: 'tools_fv', 0x3b: 'quantum_fv', 0x3c: 'quest_fv',
-        0x200: 'dbgp / dbgp_dbl',
-    },
-    # cedros
-    '0x6017': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '25 ids incl cppf, dhsecapp, featenabler', 0x0d: 'wcnss',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp',
-        0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee',
-        0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth / ipprotector',
-        0x2b: 'secelf', 0x2d: 'ipa_uc', 0x2e: 'cvp', 0x2f: 'mlvm', 0x31: 'cpucp',
-        0x200: 'dbgp / dbgp_dbl',
-    },
-    # kodiak
-    '0x6018': {
-        0x00: 'xbl', 0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0b: 'xbl_sec', 0x0c: '24 ids incl cppf, dhsecapp, featenabler', 0x0d: 'wcnss',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi', 0x14: 'gfx_microcode', 0x15: 'hyp',
-        0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee',
-        0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth',
-        0x2b: 'secelf', 0x2d: 'ipa_uc', 0x2f: 'mlvm', 0x31: 'cpucp', 0x200: 'dbgp / dbgp_dbl',
-    },
-    # qtang2
-    '0x7001': {
-        0x01: 'mba', 0x02: 'mcfg_hw / mcfg_sw / modem', 0x0a: 'rpm', 0x12: 'wlan', 0x1b: 'efs_tar',
-    },
-    # nicobar
-    '0x9001': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec', 0x0c: '18 ids incl cppf, haventkn, hdcp1',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-    },
-    # kamorta
-    '0x9002': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec', 0x0c: '18 ids incl cppf, haventkn, hdcp1',
-        0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp',
-        0x1b: 'efs_tar', 0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64',
-        0x20: 'shrm', 0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv',
-    },
-    # agatti
-    '0x9003': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec', 0x0c: '25 ids incl cppf, dhsecapp, featenabler',
-        0x0d: 'wcnss', 0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi',
-        0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar',
-        0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm',
-        0x21: 'aop', 0x22: 'multi_image', 0x23: 'multi_image_qti', 0x24: 'qupv3',
-        0x25: 'xbl_config', 0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth',
-        0x2b: 'secelf', 0x2d: 'ipa_uc', 0x2f: 'mlvm', 0x200: 'dbgp / dbgp_dbl',
-    },
-    # mannar
-    '0x9004': {
-        0x00: 'xbl', 0x02: 'mcfg_hw / mcfg_sw / modem',
-        0x03: 'prog_firehose_ddr / prog_firehouse_lite / vip', 0x04: 'adsp', 0x05: 'devcfg',
-        0x07: 'tz', 0x0a: 'rpm', 0x0b: 'xbl_sec', 0x0c: '25 ids incl cppf, dhsecapp, featenabler',
-        0x0d: 'wcnss', 0x0e: 'venus', 0x11: 'sti', 0x12: 'wlan', 0x13: 'acpi',
-        0x14: 'gfx_microcode', 0x15: 'hyp', 0x17: 'cdsp', 0x18: 'slpi', 0x1b: 'efs_tar',
-        0x1c: 'abl', 0x1d: 'ipa_fw', 0x1e: 'tz_tee', 0x1f: 'cmnlib / cmnlib64', 0x20: 'shrm',
-        0x21: 'aop', 0x22: 'multi_image', 0x24: 'qupv3', 0x25: 'xbl_config',
-        0x27: 'imagefv / uefifv', 0x28: 'npu', 0x2a: 'face_auth', 0x2b: 'secelf', 0x2d: 'ipa_uc',
-        0x2f: 'mlvm', 0x31: 'cpucp', 0x200: 'dbgp / dbgp_dbl',
-    },
-}
-
-SW_ID_SOC.update(SW_ID_SOC_CONFIGS)
-
-# jtag id (msm_part) -> chipset. the low 28 bits of the JTAG ID a device reports;
-# the top nibble is the die revision and is masked off before lookup. same source,
-# including the sibling dies sectools only names in a comment beside <msm_part>
-# (e.g. "0x001420E1 - Lahaina Premier").
+# jtag id (msm_part) -> chipset, die revision (top nibble) masked off. same
+# sectools source, incl. sibling dies it only names in a <msm_part> comment.
 MSM_PART_NAMES = {
     0x0160e1: '4020', 0x03a0e1: '9x50', 0x03b0e1: '9x55', 0x0460e1: '8953 / MSM8953',
     0x04a0e1: '9607', 0x04f0e1: '8937', 0x0500e1: 'APQ8037', 0x0510e1: '8909W', 0x0560e1: '8917',
@@ -775,6 +599,9 @@ MSM_PART_NAMES = {
     0x1750e1: 'nicobar IOT with modem', 0x1760e1: 'nicobar IOT APQ only',
     0x1850e1: 'aggati IOT with modem', 0x1860e1: 'aggati IOT APQ only', 0x18a0e1: 'fraser',
     0x18b0e1: 'qtang2', 0x1920e1: 'SM7325 / kodiak', 0x1930e1: 'SC7280', 0x1940e1: 'SC7295',
+    # tme-era parts, from <jtag_ids> in the chipset security profile rather than
+    # from secimage - the same field, just the only source that still names them.
+    0x1d30e1: 'SM7450 / FILLMORE', 0x1db0e1: 'SM6450 / NETRANI',
     0x7050e1: '8916', 0x7060e1: '8016 / APQ8016', 0x8090e1: '9916', 0x80b0e1: '9955',
     0x8100e1: '806x', 0x9000e1: '8084', 0x90b0e1: '8939', 0x90c0e1: 'APQ8036',
     0x90d0e1: '8039 / APQ8039', 0x91b0e1: '8929', 0x9210e1: '9x35', 0x9400e1: '8994',
@@ -804,8 +631,11 @@ SW_ID_GUESSED = {}
 # profiles passed with --security-profile; their image_list wins over the tables
 PROFILES = {}
 
-# platform binding read out of each image's qti/oem metadata, replayed in the
-# summary so the hardware an image is locked to is visible without scrolling
+# platform binding from an image's qti/oem metadata, replayed in the summary.
+# namedtuple, not a positional tuple: v6 carries soc_vers + model id where v7/v8
+# carry soc_hw_version + oem product id, and positions had crossed the labels.
+ImageBinding = collections.namedtuple(
+    'ImageBinding', 'authority soc_label socs oem_id oem_prod jtag serials arb oem_lc bound')
 IMAGE_META = []
 
 def soc_name(soc):
@@ -822,20 +652,24 @@ def sw_id_name(sw_id, soc=None, ver=None):
         ids = ((PROFILES or SOC_PROFILES).get(soc) or {}).get('sw_ids') or {}
         if sw_id in ids:
             return ids[sw_id]
-    # a tme-era image is either on a known tme soc or carries a v7/v8 hash segment
-    tme_first = soc in SW_ID_SOC or ver in (7, 8)
-    for table in (SW_ID_TME, SW_ID_LEGACY) if tme_first else (SW_ID_LEGACY, SW_ID_TME):
+    # pick the family table the image's own era belongs to, then fall back. a v6
+    # hash segment means a pre-tme chipset; v7/v8 means a tme one.
+    if ver == 6 or (soc is not None and soc in SOC_VERS_NAMES):
+        order = (SW_ID_SECIMAGE, SW_ID_LEGACY, SW_ID_TME)
+    elif ver in (7, 8) or (soc is not None and soc in SOC_NAMES):
+        order = (SW_ID_TME, SW_ID_LEGACY, SW_ID_SECIMAGE)
+    else:
+        order = (SW_ID_LEGACY, SW_ID_TME, SW_ID_SECIMAGE)
+    for table in order:
         if sw_id in table:
             return table[sw_id]
     if sw_id in SW_ID_GUESSED:
         return SW_ID_GUESSED[sw_id] + " ?"
     return None
 
-# concatenated multi-image containers (".melf", programmer.elf, some xbl/devprg):
-# several complete, independently signed elfs laid end to end. a plain elf parse
-# only ever sees the first stage - usually the tiny unsigned pbl/sahara shim - so
-# the container has to be split before anything can be said about the real stages.
-# (p_offset, p_filesz) index into the phdr tuple, plus where e_entry/e_phoff live.
+# ".melf" / programmer.elf: several signed elfs end to end. a plain parse sees
+# only the first stage (the unsigned pbl/sahara shim), so split before parsing.
+# (p_offset, p_filesz) phdr indices, plus where e_entry/e_phoff live.
 PH_LAYOUT = {1: ('<I', 28, 42, '<IIIIIIII', 1, 4, 6),
              2: ('<Q', 32, 54, '<IIQQQQQQ', 2, 5, 1)}
 
@@ -852,7 +686,7 @@ def elf_image_extent(data, base):
     try:
         e_phoff = struct.unpack_from(off_fmt, data, base + off_at)[0]
         e_phentsize, e_phnum = struct.unpack_from('<HH', data, base + num_at)
-    except struct.error:
+    except (struct.error, OverflowError, ValueError):
         return None
     if not e_phnum or e_phentsize < struct.calcsize(ph_fmt):
         return None
@@ -862,7 +696,7 @@ def elf_image_extent(data, base):
     for i in range(e_phnum):
         try:
             ph = struct.unpack_from(ph_fmt, data, base + e_phoff + i * e_phentsize)
-        except struct.error:
+        except (struct.error, OverflowError, ValueError):
             return None
         end = max(end, ph[i_off] + ph[i_fsz])
     return min(end, len(data) - base)
@@ -900,7 +734,7 @@ def elf_quick_info(data, base):
             ph = struct.unpack_from(ph_fmt, data, base + e_phoff + i * e_phentsize)
             if os_segment_type(ph[i_flags]) == OS_SEG_HASH and ph[i_fsz]:
                 hash_seg = (ph[i_off], ph[i_fsz])
-    except struct.error:
+    except (struct.error, OverflowError, ValueError):
         return None
     return {'is64': data[base + 4] == 2, 'machine': machine,
             'entry': e_entry, 'phnum': e_phnum, 'hash_seg': hash_seg}
@@ -922,7 +756,7 @@ def hashseg_brief(seg):
                 return ver, struct.unpack_from('<I', seg, cm_off + 8)[0]
         elif ver == 3:
             return ver, struct.unpack_from('<I', seg, 0)[0]      # boot image id
-    except struct.error:
+    except (struct.error, OverflowError, ValueError):
         return None, None
     return ver, None
 
@@ -975,7 +809,16 @@ def parse_elf(data, verbose, _base=0):
             return parse_elf(data[off:], verbose, _base + off)
         return None, []
 
+    if len(data) < 16:
+        print(c(RED, f"  Truncated: only {len(data)} bytes, an ELF identification"
+                     f" block is 16."))
+        return None, []
     is64 = data[4] == 2
+    if len(data) < (64 if is64 else 52):
+        field("Magic", ' '.join(f'{b:02x}' for b in data[:16]))
+        print(c(RED, f"  Truncated: an {'ELF64' if is64 else 'ELF32'} header needs "
+                     f"{64 if is64 else 52} bytes, file has {len(data)}."))
+        return None, []
     field("Magic", ' '.join(f'{b:02x}' for b in data[:16]))
     field("Class", "ELF64" if is64 else "ELF32")
     field("Data", "2's complement, little endian" if data[5] == 1 else "2's complement, big endian")
@@ -1010,8 +853,17 @@ def parse_elf(data, verbose, _base=0):
           f"{'MemSize':<{w+4}}{'Flg':<5}{'Align':<{w+4}}{'OS Segment Type'}")
     print(f"  {'-'*110}")
     segments, hash_phdr = [], None
+    phsz = 56 if is64 else 32
+    if e_phentsize < phsz:
+        print(c(RED, f"  Program header size {e_phentsize} is below the {phsz} bytes"
+                     f" an {'ELF64' if is64 else 'ELF32'} entry needs; not decoding them."))
+        e_phnum = 0
     for i in range(e_phnum):
         off = e_phoff + i * e_phentsize
+        if off + phsz > len(data):
+            print(c(RED, f"  Truncated: program header {i} at 0x{off:x} runs past"
+                         f" end of file (0x{len(data):x})."))
+            break
         if is64:
             p_type, p_flags, p_off, p_va, p_pa, p_fsz, p_msz, p_al = struct.unpack_from('<IIQQQQQQ', data, off)
         else:
@@ -1024,7 +876,9 @@ def parse_elf(data, verbose, _base=0):
         segments.append(seg)
         if seg['os_type'] == OS_SEG_HASH and p_fsz:
             hash_phdr = seg
-    return {'is64': is64, 'hash_phdr': hash_phdr}, segments
+    # `base` is where the elf actually starts: a container can prepend bytes, and
+    # every p_offset below is relative to the elf, not to the file
+    return {'is64': is64, 'hash_phdr': hash_phdr, 'base': _base}, segments
 
 # openssl cert helpers
 _cert_cache = {}
@@ -1034,20 +888,28 @@ OPENSSL_SIGALG = {
     'sha384withrsaencryption': ('RSA', 'SHA384'), 'sha512withrsaencryption': ('RSA', 'SHA512'),
     'sha1withrsaencryption': ('RSA', 'SHA1')}
 
+def _unlink(path):
+    try:
+        if path:
+            os.unlink(path)
+    except OSError:
+        pass
+
 def _openssl_text(der):
     key = hashlib.sha256(der).hexdigest()
     if key in _cert_cache:
         return _cert_cache[key]
-    out = None
+    out, tmp = None, None
     try:
         with tempfile.NamedTemporaryFile(suffix='.der', delete=False) as f:
             f.write(der); tmp = f.name
         r = subprocess.run(['openssl', 'x509', '-inform', 'DER', '-in', tmp, '-text', '-noout'],
                            capture_output=True, text=True, timeout=8)
-        os.unlink(tmp)
         out = r.stdout if r.returncode == 0 else None
     except Exception:
         out = None
+    finally:
+        _unlink(tmp)          # a timeout used to leave the file behind
     _cert_cache[key] = out
     return out
 
@@ -1260,11 +1122,12 @@ def print_authority_metadata(md, title):
             field(label, FALSE_TRUE.get(val, hexs(val)))
             if val == 2 and label.startswith("Bound to "):
                 bound.append(label[len("Bound to "):])
-    IMAGE_META.append((title.split()[0], tuple(soc_hw), oem_id, oem_prod, jtag,
-                       tuple(serials), arb, soc_lc, oem_lc, tuple(bound)))
+    IMAGE_META.append(ImageBinding(
+        title.split()[0], "SoC Hardware Version", tuple(soc_hw), oem_id, oem_prod, jtag,
+        tuple(serials), arb, oem_lc, tuple(bound)))
 
 # hash table segment - version 7 (ecdsa / metadata)
-def parse_v7(seg):
+def parse_v7(seg, n_phdr=0):
     _res, ver, cms, qms, oms, hts, qss, qcs, oss, ocs = struct.unpack_from('<IIIIIIIIII', seg, 0)
     section("Hash Table Segment Header")
     field("Version", ver)
@@ -1331,7 +1194,7 @@ def v7_data_to_sign(seg, authority):
     return bytes(h) + cm + qm + om + ht
 
 # hash table segment - version 3 (rsa / cert-ou binding)
-def parse_v3(seg):
+def parse_v3(seg, n_phdr=0):
     (boot_id, ver, reserved, dest_ptr, image_size, hts,
      oem_sig_ptr, oem_sig_size, oem_cert_ptr, oem_cert_size) = struct.unpack_from('<IIIIIIIIII', seg, 0)
     section("Hash Table Segment Header")
@@ -1349,7 +1212,7 @@ def parse_v3(seg):
     osig = seg[o:o + oem_sig_size]; o += oem_sig_size
     ocert = seg[o:o + oem_cert_size]
 
-    entry_sz = 32 if hts % 32 == 0 else (48 if hts % 48 == 0 else 32)
+    entry_sz = hash_entry_size(hts, n_phdr)
     print_hash_entries(ht, entry_sz)
 
     roots = []
@@ -1378,7 +1241,7 @@ def v3_data_to_sign(seg, authority, hts):
     return h + ht
 
 # hash table segment - version 8 (v7 metadata + dual signatures per authority)
-def parse_v8(seg):
+def parse_v8(seg, n_phdr=0):
     h = struct.unpack_from('<IIIIIIIIIIIIII', seg, 0)
     _res, ver, cms, qms, oms, hts, qs1, qc1, qs2, qc2, os1, oc1, os2, oc2 = h
     section("Hash Table Segment Header")
@@ -1418,7 +1281,7 @@ def parse_v8(seg):
     return [r for r in roots if r]
 
 # hash table segment - version 5 (dual authority, no metadata)
-def parse_v5(seg):
+def parse_v5(seg, n_phdr=0):
     _res, ver, qss, qcs, image_size, hts, _r4, oss, _r5, ocs = struct.unpack_from('<IIIIIIIIII', seg, 0)
     section("Hash Table Segment Header")
     field("Version", ver)
@@ -1434,7 +1297,7 @@ def parse_v5(seg):
     qcert = seg[o:o + qcs]; o += qcs
     osig = seg[o:o + oss]; o += oss
     ocert = seg[o:o + ocs]; o += ocs
-    entry_sz = 32 if hts % 32 == 0 else 48
+    entry_sz = hash_entry_size(hts, n_phdr)
     print_hash_entries(ht, entry_sz)
     roots = []
     for lbl, sig, cert in (("QTI", qsig, qcert), ("OEM", osig, ocert)):
@@ -1442,10 +1305,9 @@ def parse_v5(seg):
             roots.append(print_authority_signing(lbl, sig, cert))
     return [r for r in roots if r]
 
-# v6 metadata: an 8-byte major/minor header then METADATA_0_0 from sectools
-# parsegen/mbn/versions/v6/headers.py. 8 + 6*4 + 12*4 + 8*4 + 2*4 = 120 bytes, which
-# is the metadata size these images actually carry.
-# major, minor, sw_id, hw_id, oem_id, model_id, app_id, flags, then the arrays
+# v6 metadata = METADATA_0_0 from sectools parsegen/mbn/versions/v6/headers.py:
+# major, minor, sw_id, hw_id, oem_id, model_id, app_id, flags, then the arrays.
+# 8*4 + 12*4 + 8*4 + 2*4 = 120, the size these images actually carry.
 MBN_V6_META = '<' + 'I' * 8 + 'I' * NUM_SOC_HW_VERS + 'I' * NUM_SERIALS + 'II'
 MBN_V6_META_SIZE = struct.calcsize(MBN_V6_META)
 assert MBN_V6_META_SIZE == 120, MBN_V6_META_SIZE
@@ -1458,7 +1320,9 @@ MBN_V6_FLAGS = [(0, 1, "ROT Enabled"), (1, 1, "In Use SoC HW Version"),
                 (8, 2, "Debug"), (10, 1, "In Use HW ID"), (11, 1, "Model ID Independent")]
 
 def mbn_v6_meta(seg):
-    """(qti metadata, oem metadata) of a v6 hash table segment."""
+    """(qti metadata, oem metadata) of a v6 hash table segment, empty if truncated."""
+    if len(seg) < 48:
+        return b'', b''
     qms, oms = struct.unpack_from('<II', seg, 40)
     return seg[48:48 + qms], seg[48 + qms:48 + qms + oms]
 
@@ -1498,14 +1362,16 @@ def print_v6_metadata(md, title):
         val = (flags >> pos) & ((1 << width) - 1)
         # v6 flags are plain bits, not v7's 2-bit FALSE=1/TRUE=2 encoding
         field(label, ("True" if val else "False") if width == 1 else hexs(val))
-    IMAGE_META.append((title.split()[0], tuple(socs), oem_id, model_id, 0,
-                       tuple(serials), arb, 0, 0,
-                       tuple(l for pos, w, l in MBN_V6_FLAGS
-                             if w == 1 and (flags >> pos) & 1 and l.startswith("In Use "))))
+    # v6 has no oem product id, so that slot stays empty rather than borrowing model_id
+    IMAGE_META.append(ImageBinding(
+        title.split()[0], "SoC Version", tuple(socs), oem_id, None, 0,
+        tuple(serials), arb, None,
+        tuple(l for pos, w, l in MBN_V6_FLAGS
+              if w == 1 and (flags >> pos) & 1 and l.startswith("In Use "))))
     return sw_id
 
 # hash table segment - version 6 (v5 layout + qti/oem metadata sizes)
-def parse_v6(seg):
+def parse_v6(seg, n_phdr=0):
     (_res, ver, qss, qcs, image_size, hts, _r4, oss, _r5, ocs,
      qms, oms) = struct.unpack_from('<IIIIIIIIIIII', seg, 0)
     section("Hash Table Segment Header")
@@ -1529,12 +1395,22 @@ def parse_v6(seg):
     qcert = seg[o:o + qcs]; o += qcs
     osig = seg[o:o + oss]; o += oss
     ocert = seg[o:o + ocs]; o += ocs
-    print_hash_entries(ht, 48 if hts % 48 == 0 else 32)
+    print_hash_entries(ht, hash_entry_size(hts, n_phdr))
     roots = []
     for lbl, sig, cert in (("QTI", qsig, qcert), ("OEM", osig, ocert)):
         if sig or cert:
             roots.append(print_authority_signing(lbl, sig, cert))
     return [r for r in roots if r]
+
+def hash_entry_size(hts, n_phdr):
+    """v3/v5/v6 carry no hash algorithm field, so the entry size has to be inferred.
+    a signed image holds exactly one hash entry per program header - true for all
+    486 images this was checked against - which settles hts values divisible by
+    both 32 and 48. only if that does not hold does it fall back to the size."""
+    for sz in (48, 32, 64):
+        if hts and n_phdr and hts % sz == 0 and hts // sz == n_phdr:
+            return sz
+    return 48 if hts and hts % 48 == 0 else 32
 
 def print_hash_entries(ht, entry_sz):
     section("Hash Table Entries")
@@ -1613,24 +1489,25 @@ def _order_chain(certs):
     return ordered + [x for x in certs if x not in ordered]
 
 def _pubkey_hashes(der):
+    t1 = t2 = None
     try:
         with tempfile.NamedTemporaryFile(suffix='.der', delete=False) as f:
             f.write(der); t1 = f.name
         pem = subprocess.run(['openssl', 'x509', '-inform', 'DER', '-in', t1, '-pubkey', '-noout'],
                              capture_output=True, text=True, timeout=8)
-        os.unlink(t1)
         if pem.returncode != 0:
             return None, None
         with tempfile.NamedTemporaryFile(suffix='.pem', delete=False, mode='w') as f:
             f.write(pem.stdout); t2 = f.name
         dr = subprocess.run(['openssl', 'pkey', '-pubin', '-in', t2, '-outform', 'DER'],
                             capture_output=True, timeout=8)
-        os.unlink(t2)
         if dr.returncode != 0:
             return None, None
         return hashlib.sha256(dr.stdout).hexdigest(), hashlib.sha384(dr.stdout).hexdigest()
     except Exception:
         return None, None
+    finally:
+        _unlink(t1); _unlink(t2)
 
 # tme segment (apdp / debug policy): nested tlv -> json, same as sectools --inspect
 TME_LABEL = {'SvcDebugPolicy': 'OEM DPR', 'SvcRomPatch': 'SLC'}
@@ -1730,595 +1607,296 @@ _VEC_BLOCKS = [
     ('DebugQADDumpPolicyVector', 'The QAD Dump Policy Options enabled by the DPR:', 'qad_dump_policy_vector', False),
     ('DebugRTQADDumpPolicyVector', 'The Runtime QAD Dump Policy Options enabled by the DPR:', 'rt_qad_dump_policy_vector', False),
 ]
+# option id -> description. a missing id means 'Enable <ID> feature.'; a value
+# without a trailing '.' means 'Enable <ID> (<value>).'; anything else is used
+# as is. the id already carries its own name, so it is not repeated here.
+DEBUG_OPTION_DESC = {
+    'AOP-ENCRYPTED': 'Enable AOP Data Capture Dump encrypted.',
+    'AOP-UNENCRYPTED': 'Enable AOP Data Capture Dump unencrypted.',
+    'AOP_DBGEN': 'AOP Invasive Debug',
+    'AOP_NIDEN': 'AOP Non-Invasive Debug',
+    'APPS-NON-SECURE-ENCRYPTED': 'Enable APPS Non-Secure Data Capture Dump encrypted.',
+    'APPS-NON-SECURE-UNENCRYPTED': 'Enable APPS Non-Secure Data Capture Dump unencrypted.',
+    'APPS-SECURE-ENCRYPTED': 'Enable APPS Secure Data Capture Dump encrypted.',
+    'APPS-SECURE-UNENCRYPTED': 'Enable APPS Secure Data Capture Dump unencrypted.',
+    'APPS_DBGEN': 'APPS Non-Secure Invasive Debug',
+    'APPS_NIDEN': 'APPS Non-Secure Non-Invasive Debug',
+    'CMSR_SW_MODE_REENABLE': 'Enable CMSR_SW_MODE debugging.',
+    'CPUCP_DBGEN': 'CPUCP Invasive Debug',
+    'CPUCP_NIDEN': 'CPUCP Non-Invasive Debug',
+    'DAP_DBGEN': 'DAP Invasive Debug',
+    'DAP_NIDEN': 'DAP Non-Invasive Debug',
+    'DCC_REENABLE': 'Reenable the DCC feature.',
+    'DDRSS-ENCRYPTED': 'Enable DDRSS Scandump encrypted.',
+    'DDRSS-UNENCRYPTED': 'Enable DDRSS Scandump unencrypted.',
+    'DDRSS_DBGEN': 'DDRSS Invasive Debug',
+    'DDRSS_MACH9_FUSE_BIST_REENABLE': 'Reenable the DDRSS_MACH9_FUSE_BIST feature.',
+    'DDRSS_MACH9_FUSE_ECC_SYNC_UNCORR_DATA_REENABLE': 'Reenable the DDRSS_MACH9_FUSE_ECC_SYNC_UNCORR_DATA feature.',
+    'DDRSS_NIDEN': 'DDRSS Non-Invasive Debug',
+    'DEBUG-ENCRYPTED': 'Enable DEBUG Data Capture Dump encrypted.',
+    'DEBUG-UNENCRYPTED': 'Enable DEBUG Data Capture Dump unencrypted.',
+    'DEBUGBUS_REENABLE': 'Reenable the DEBUGBUS feature.',
+    'EUD_REENABLE': 'Reenable the EUD feature.',
+    'EVA_DBGEN': 'EVA Invasive Debug',
+    'EVA_NIDEN': 'EVA Non-Invasive Debug',
+    'GPU-ENCRYPTED': 'Enable GPU Scandump encrypted.',
+    'GPU-UNENCRYPTED': 'Enable GPU Scandump unencrypted.',
+    'GPU_DBGEN': 'GPU Invasive Debug',
+    'GPU_NIDEN': 'GPU Non-Invasive Debug',
+    'GPU_PRIVATE_DBGEN': 'GPU_PRIVATE Invasive Debug',
+    'GPU_SCANDUMP_REENABLE': 'Reenable the GPU_SCANDUMP feature.',
+    'IRIS_DBGEN': 'IRIS/Video Invasive Debug',
+    'IRIS_NIDEN': 'IRIS/Video Non-Invasive Debug',
+    'LPASS_DBGEN': 'LPASS/ADSP/Audio Invasive Debug',
+    'LPASS_NIDEN': 'LPASS/ADSP/Audio Non-Invasive Debug',
+    'LPC': 'LPC Debug features',
+    'MDSS_DBGEN': 'MDSS/Display Invasive Debug',
+    'MDSS_NIDEN': 'MDSS/Display Non-Invasive Debug',
+    'MODEM-ENCRYPTED': 'Enable Modem Data Capture Dump encrypted.',
+    'MODEM-UNENCRYPTED': 'Enable Modem Data Capture Dump unencrypted.',
+    'MSS_SCALAR_DBGEN': 'Modem SCALAR Invasive Debug',
+    'MSS_SCALAR_NIDEN': 'Modem SCALAR Non-Invasive Debug',
+    'MSS_SCALAR_TRUSTED_DBGEN': 'Modem SCALAR Trusted Invasive Debug',
+    'MSS_VECTOR_DBGEN': 'Modem VECTOR Invasive Debug',
+    'MSS_VECTOR_NIDEN': 'Modem VECTOR Non-Invasive Debug',
+    'MSTR_MEMDUMP_REENABLE': 'Reenable the primary MEMDUMP control.',
+    'MSTR_SCANDUMP_REENABLE': 'Reenable the primary SCANDUMP control.',
+    'NCC_MICRO_DBGEN': 'NCC Invasive Debug',
+    'NCC_MICRO_NIDEN': 'NCC Non-Invasive Debug',
+    'PDP_DBGEN': 'PDP Invasive Debug',
+    'PDP_NIDEN': 'PDP Non-Invasive Debug',
+    'PIMEM_DBGEN': 'PIMEM Invasive Debug',
+    'PIMEM_NIDEN': 'PIMEM Non-Invasive Debug',
+    'QECP-DEBUG-ENCRYPTED': 'Enable QECP Capture Dump encrypted.',
+    'QECP-DEBUG-UNENCRYPTED': 'Enable QECP Data Capture Dump unencrypted.',
+    'QECP_DBGEN': 'QECP Invasive Debug',
+    'QECP_NIDEN': 'QECP Non-Invasive Debug',
+    'QSEE_DBGEN': 'QSEE/TZ/APPS Secure Invasive Debug',
+    'QSEE_NIDEN': 'QSEE/TZ/APPS Secure Non-Invasive Debug',
+    'SHRM_DBGEN': 'SHRM Invasive Debug',
+    'SHRM_NIDEN': 'SHRM Non-Invasive Debug',
+    'SMMU-ENCRYPTED': 'Enable SMMU Scandump encrypted.',
+    'SMMU-UNENCRYPTED': 'Enable SMMU Scandump unencrypted.',
+    'SMMU_SCANDUMP_REENABLE': 'Reenable the SMMU_SCANDUMP feature.',
+    'SOCCP_CRASHDBG_DBGEN': 'SOCCP Debug Workload Invasive Debug',
+    'SOCCP_DBGEN': 'SOCCP Mission Mode Invasive Debug',
+    'SOCCP_NIDEN': 'SOCCP Mission Mode Non-Invasive Debug',
+    'SSC_DBGEN': 'SSC/SLPI/Sensors Invasive Debug',
+    'SSC_NIDEN': 'SSC/SLPI/Sensors Non-Invasive Debug',
+    'TITAN_DBGEN': 'TITAN/Camera Invasive Debug',
+    'TITAN_NIDEN': 'TITAN/Camera Non-Invasive Debug',
+    'TMERAM_DBGEN': 'TMERAM Invasive Debug',
+    'TMERAM_NIDEN': 'TMERAM Non-Invasive Debug',
+    'TMEROM_DBGEN': 'TMEROM Invasive Debug',
+    'TMEROM_NIDEN': 'TMEROM Non-Invasive Debug',
+    'TURING_DBGEN': 'TURING/CDSP/Compute Invasive Debug',
+    'TURING_NIDEN': 'TURING/CDSP/Compute Non-Invasive Debug',
+    'UBWCP-ENCRYPTED': 'Enable UBWC-P Scandump encrypted.',
+    'UBWCP-UNENCRYPTED': 'Enable UBWC-P Scandump unencrypted.',
+    'WCSS_DBGEN': 'WCSS Invasive Debug',
+    'WCSS_NIDEN': 'WCSS Non-Invasive Debug',
+    'WPSS_DBGEN': 'WPSS/WLAN Invasive Debug',
+    'WPSS_NIDEN': 'WPSS/WLAN Non-Invasive Debug',
+}
 
-# built-in debug-vector tables per soc hw version, extracted from qualcomm security
-# profiles. bit meanings differ per soc, so this is keyed by soc; used when no
-# --security-profile is given. pass --security-profile <xml> for other socs.
-DEFAULT_DEBUG_OPTIONS = {
-    '0xa00c': {
-        'debug_vector': [
-            ('2', 'SECURE_BOOT_DISABLE', 'Enable SECURE_BOOT_DISABLE feature.'),
-            ('6', 'TIC_REENABLE', 'Enable TIC_REENABLE feature.'),
-            ('11', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('12', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('13', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('14', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('15', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('16', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('17', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('19', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('20', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('21', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('22', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('23', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('24', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('27', 'APB2JTAG_REENABLE', 'Enable APB2JTAG_REENABLE feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('30', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('31', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('32', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('33', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('36', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('37', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('38', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('39', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('40', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('41', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('42', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('43', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('44', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('45', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('46', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('47', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('48', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('49', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('50', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('51', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('52', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('53', 'DDRSS_SCANDUMP_REENABLE', 'Enable DDRSS_SCANDUMP_REENABLE feature.'),
-            ('54', 'DEBUGBUS_DISABLE_REENABLE', 'Enable DEBUGBUS_DISABLE_REENABLE feature.'),
-            ('55', 'DCC_DISABLE_REENABLE', 'Enable DCC_DISABLE_REENABLE feature.'),
-            ('56', 'EUD_DISABLE_REENABLE', 'Enable EUD_DISABLE_REENABLE feature.'),
-            ('57', 'SMMU_SCAN_DUMP_REENABLE', 'Enable SMMU_SCAN_DUMP_REENABLE feature.'),
-            ('58', 'SP_DISABLE_REENABLE', 'Enable SP_DISABLE_REENABLE feature.'),
-            ('59', 'SEC_BOOT_GPIO', 'Enable SEC_BOOT_GPIO feature.'),
-        ],
-    },
+# the few chipsets that word an option differently, same encoding
+DEBUG_DESC_PER_SOC = {
     '0xa012': {
-        'debug_vector': [
-            ('2', 'SECURE_BOOT_DISABLE', 'Enable SECURE_BOOT_DISABLE feature.'),
-            ('4', 'SOCCP_DBGEN', 'Enable SOCCP_DBGEN (SOCCP Mission Mode Invasive Debug).'),
-            ('5', 'SOCCP_NIDEN', 'Enable SOCCP_NIDEN (SOCCP Mission Mode Non-Invasive Debug).'),
-            ('6', 'TIC_REENABLE', 'Enable TIC_REENABLE feature.'),
-            ('7', 'SOCCP_CRASHDBG_DBGEN', 'Enable SOCCP_CRASHDBG_DBGEN (SOCCP Debug Workload Invasive Debug).'),
-            ('8', 'NCC_MICRO_DBGEN', 'Enable NCC_MICRO_DBGEN (NCC Invasive Debug).'),
-            ('9', 'NCC_MICRO_NIDEN', 'Enable NCC_MICRO_NIDEN (NCC Non-Invasive Debug).'),
-            ('10', 'CMSR_SW_MODE_REENABLE', 'Enable CMSR_SW_MODE debugging.'),
-            ('11', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('12', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('13', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('14', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('15', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('16', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('17', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('19', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('20', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('21', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('22', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('23', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('24', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('25', 'DDRSS_MACH9_FUSE_BIST_REENABLE', 'Reenable the DDRSS_MACH9_FUSE_BIST feature.'),
-            ('26', 'DDRSS_MACH9_FUSE_ECC_SYNC_UNCORR_DATA_REENABLE', 'Reenable the DDRSS_MACH9_FUSE_ECC_SYNC_UNCORR_DATA feature.'),
-            ('27', 'APB2JTAG_REENABLE', 'Reenable the APB2JTAG feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('30', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('31', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('32', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('33', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('36', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('37', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('38', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('39', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('40', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('41', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('42', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('43', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('44', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('45', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('46', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('47', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('48', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('49', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('50', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('51', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('52', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('53', 'DDRSS_SCANDUMP_REENABLE', 'Enable DDRSS_SCANDUMP_REENABLE feature.'),
-            ('54', 'DEBUGBUS_DISABLE_REENABLE', 'Enable DEBUGBUS_DISABLE_REENABLE feature.'),
-            ('55', 'DCC_DISABLE_REENABLE', 'Enable DCC_DISABLE_REENABLE feature.'),
-            ('56', 'EUD_DISABLE_REENABLE', 'Reenable the EUD feature.'),
-            ('57', 'SMMU_SCAN_DUMP_REENABLE', 'Reenable the SMMU_SCAN_DUMP feature.'),
-            ('58', 'SP_DISABLE_REENABLE', 'Reenable the SP feature.'),
-            ('59', 'SEC_BOOT_GPIO', 'Enable SEC_BOOT_GPIO feature.'),
-        ],
-        'ip_scan_dump_policy_vector': [
-            ('0', 'SMMU-UNENCRYPTED', 'Enable SMMU Scandump unencrypted.'),
-            ('1', 'SMMU-ENCRYPTED', 'Enable SMMU Scandump encrypted.'),
-            ('2', 'GPU-UNENCRYPTED', 'Enable GPU Scandump unencrypted.'),
-            ('3', 'GPU-ENCRYPTED', 'Enable GPU Scandump encrypted.'),
-            ('4', 'UBWCP-UNENCRYPTED', 'Enable UBWC-P Scandump unencrypted.'),
-            ('5', 'UBWCP-ENCRYPTED', 'Enable UBWC-P Scandump encrypted.'),
-        ],
-        'qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-        ],
-    },
-    '0xa013': {  # palawan / SM8635, SM7675
-        'debug_vector': [
-            ('2', 'SECURE_BOOT_DISABLE', 'Enable SECURE_BOOT_DISABLE feature.'),
-            ('4', 'WPSS_DBGEN', 'Enable WPSS_DBGEN (WPSS/WLAN Invasive Debug).'),
-            ('5', 'WPSS_NIDEN', 'Enable WPSS_NIDEN (WPSS/WLAN Non-Invasive Debug).'),
-            ('6', 'TIC_REENABLE', 'Enable TIC_REENABLE feature.'),
-            ('11', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('12', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('13', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('14', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('15', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('16', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('17', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('19', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('20', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('21', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('22', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('23', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('24', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('27', 'APB2JTAG_REENABLE', 'Enable APB2JTAG_REENABLE feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('30', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('31', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('32', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('33', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('36', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('37', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('38', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('39', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('40', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('41', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('42', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('43', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('44', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('45', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('46', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('47', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('48', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('49', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('50', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('51', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('52', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('53', 'DDRSS_SCANDUMP_REENABLE', 'Enable DDRSS_SCANDUMP_REENABLE feature.'),
-            ('54', 'DEBUGBUS_DISABLE_REENABLE', 'Enable DEBUGBUS_DISABLE_REENABLE feature.'),
-            ('55', 'DCC_DISABLE_REENABLE', 'Enable DCC_DISABLE_REENABLE feature.'),
-            ('56', 'EUD_DISABLE_REENABLE', 'Enable EUD_DISABLE_REENABLE feature.'),
-            ('57', 'SMMU_SCAN_DUMP_REENABLE', 'Enable SMMU_SCAN_DUMP_REENABLE feature.'),
-            ('58', 'SP_DISABLE_REENABLE', 'Enable SP_DISABLE_REENABLE feature.'),
-            ('59', 'SEC_BOOT_GPIO', 'Enable SEC_BOOT_GPIO feature.'),
-        ],
+        ('debug_vector', 'APB2JTAG_REENABLE'): 'Reenable the APB2JTAG feature.',
+        ('debug_vector', 'EUD_DISABLE_REENABLE'): 'Reenable the EUD feature.',
+        ('debug_vector', 'SMMU_SCAN_DUMP_REENABLE'): 'Reenable the SMMU_SCAN_DUMP feature.',
+        ('debug_vector', 'SP_DISABLE_REENABLE'): 'Reenable the SP feature.',
     },
     '0xa01b': {
-        'debug_vector': [
-            ('0', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('1', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('2', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('3', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('4', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('5', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('6', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('8', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('9', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('10', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('11', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('12', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('13', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('14', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('15', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('16', 'SOCCP_DBGEN', 'Enable SOCCP_DBGEN (SOCCP Mission Mode Invasive Debug).'),
-            ('17', 'SOCCP_NIDEN', 'Enable SOCCP_NIDEN (SOCCP Mission Mode Non-Invasive Debug).'),
-            ('18', 'SOCCP_CRASHDBG_DBGEN', 'Enable SOCCP_CRASHDBG_DBGEN (SOCCP Debug Workload Invasive Debug).'),
-            ('19', 'GPU_SCANDUMP_REENABLE', 'Reenable the GPU_SCANDUMP feature.'),
-            ('20', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('21', 'DDRSS_SCANDUMP_REENABLE', 'Reenable the DDRSS_SCANDUMP feature.'),
-            ('22', 'SMMU_SCANDUMP_REENABLE', 'Reenable the SMMU_SCANDUMP feature.'),
-            ('23', 'APB2JTAG_REENABLE', 'Reenable the APB2JTAG feature.'),
-            ('24', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('25', 'DEBUGBUS_REENABLE', 'Reenable the DEBUGBUS feature.'),
-            ('26', 'DCC_REENABLE', 'Reenable the DCC feature.'),
-            ('27', 'EUD_REENABLE', 'Reenable the EUD feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('30', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('31', 'NCC_MICRO_DBGEN', 'Enable NCC_MICRO_DBGEN (NCC Invasive Debug).'),
-            ('32', 'NCC_MICRO_NIDEN', 'Enable NCC_MICRO_NIDEN (NCC Non-Invasive Debug).'),
-            ('33', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('34', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('35', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('36', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('37', 'MSS_SCALAR_TRUSTED_DBGEN', 'Enable MSS_SCALAR_TRUSTED_DBGEN (Modem SCALAR Trusted Invasive Debug).'),
-            ('38', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('39', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('40', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('41', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('42', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('43', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('44', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('45', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('46', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('47', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('48', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('49', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('50', 'PDP_DBGEN', 'Enable PDP_DBGEN (PDP Invasive Debug).'),
-            ('51', 'PDP_NIDEN', 'Enable PDP_NIDEN (PDP Non-Invasive Debug).'),
-            ('52', 'EVA_DBGEN', 'Enable EVA_DBGEN (EVA Invasive Debug).'),
-            ('53', 'EVA_NIDEN', 'Enable EVA_NIDEN (EVA Non-Invasive Debug).'),
-        ],
-        'ip_scan_dump_policy_vector': [
-            ('0', 'SMMU-UNENCRYPTED', 'Enable SMMU Scandump unencrypted.'),
-            ('1', 'SMMU-ENCRYPTED', 'Enable SMMU Scandump encrypted.'),
-            ('2', 'GPU-UNENCRYPTED', 'Enable GPU Scandump unencrypted.'),
-            ('3', 'GPU-ENCRYPTED', 'Enable GPU Scandump encrypted.'),
-            ('6', 'DDRSS-UNENCRYPTED', 'Enable DDRSS Scandump unencrypted.'),
-            ('7', 'DDRSS-ENCRYPTED', 'Enable DDRSS Scandump encrypted.'),
-        ],
-        'qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-        ],
+        ('debug_vector', 'APB2JTAG_REENABLE'): 'Reenable the APB2JTAG feature.',
+        ('debug_vector', 'DDRSS_SCANDUMP_REENABLE'): 'Reenable the DDRSS_SCANDUMP feature.',
     },
-    '0xa022': {  # molokai / SM8845
-        'debug_vector': [
-            ('0', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('1', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('2', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('3', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('4', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('5', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('6', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('8', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('9', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('10', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('11', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('12', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('13', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('14', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('15', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('16', 'SOCCP_DBGEN', 'Enable SOCCP_DBGEN (SOCCP Mission Mode Invasive Debug).'),
-            ('17', 'SOCCP_NIDEN', 'Enable SOCCP_NIDEN (SOCCP Mission Mode Non-Invasive Debug).'),
-            ('18', 'SOCCP_CRASHDBG_DBGEN', 'Enable SOCCP_CRASHDBG_DBGEN (SOCCP Debug Workload Invasive Debug).'),
-            ('19', 'GPU_SCANDUMP_REENABLE', 'Reenable the GPU_SCANDUMP feature.'),
-            ('20', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('21', 'DDRSS_SCANDUMP_REENABLE', 'Reenable the DDRSS_SCANDUMP feature.'),
-            ('22', 'SMMU_SCANDUMP_REENABLE', 'Reenable the SMMU_SCANDUMP feature.'),
-            ('23', 'APB2JTAG_REENABLE', 'Reenable the APB2JTAG feature.'),
-            ('24', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('25', 'DEBUGBUS_REENABLE', 'Reenable the DEBUGBUS feature.'),
-            ('26', 'DCC_REENABLE', 'Reenable the DCC feature.'),
-            ('27', 'EUD_REENABLE', 'Reenable the EUD feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('30', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('31', 'NCC_MICRO_DBGEN', 'Enable NCC_MICRO_DBGEN (NCC Invasive Debug).'),
-            ('32', 'NCC_MICRO_NIDEN', 'Enable NCC_MICRO_NIDEN (NCC Non-Invasive Debug).'),
-            ('33', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('34', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('35', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('36', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('37', 'MSS_SCALAR_TRUSTED_DBGEN', 'Enable MSS_SCALAR_TRUSTED_DBGEN (Modem SCALAR Trusted Invasive Debug).'),
-            ('38', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('39', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('40', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('41', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('42', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('43', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('44', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('45', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('46', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('47', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('48', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('49', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('50', 'PDP_DBGEN', 'Enable PDP_DBGEN (PDP Invasive Debug).'),
-            ('51', 'PDP_NIDEN', 'Enable PDP_NIDEN (PDP Non-Invasive Debug).'),
-            ('52', 'EVA_DBGEN', 'Enable EVA_DBGEN (EVA Invasive Debug).'),
-            ('53', 'EVA_NIDEN', 'Enable EVA_NIDEN (EVA Non-Invasive Debug).'),
-            ('54', 'WPSS_DBGEN', 'Enable WPSS_DBGEN (WPSS Invasive Debug).'),
-            ('55', 'WPSS_NIDEN', 'Enable WPSS_NIDEN (WPSS Non-Invasive Debug).'),
-        ],
-        'ip_scan_dump_policy_vector': [
-            ('0', 'SMMU-UNENCRYPTED', 'Enable SMMU Scandump unencrypted.'),
-            ('1', 'SMMU-ENCRYPTED', 'Enable SMMU Scandump encrypted.'),
-            ('2', 'GPU-UNENCRYPTED', 'Enable GPU Scandump unencrypted.'),
-            ('3', 'GPU-ENCRYPTED', 'Enable GPU Scandump encrypted.'),
-            ('6', 'DDRSS-UNENCRYPTED', 'Enable DDRSS Scandump unencrypted.'),
-            ('7', 'DDRSS-ENCRYPTED', 'Enable DDRSS Scandump encrypted.'),
-        ],
-        'qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-        ],
+    '0xa022': {
+        ('debug_vector', 'APB2JTAG_REENABLE'): 'Reenable the APB2JTAG feature.',
+        ('debug_vector', 'DDRSS_SCANDUMP_REENABLE'): 'Reenable the DDRSS_SCANDUMP feature.',
+        ('debug_vector', 'WPSS_DBGEN'): 'WPSS Invasive Debug',
+        ('debug_vector', 'WPSS_NIDEN'): 'WPSS Non-Invasive Debug',
     },
-    '0xa003': {  # kailua / SM8550
-        'debug_vector': [
-            ('2', 'SECURE_BOOT_DISABLE', 'Enable SECURE_BOOT_DISABLE feature.'),
-            ('6', 'TIC_REENABLE', 'Enable TIC_REENABLE feature.'),
-            ('11', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('12', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('13', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('14', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('15', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('16', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('17', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('18', 'SHRM_NIDEN', 'Enable SHRM_NIDEN (SHRM Non-Invasive Debug).'),
-            ('19', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('20', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('21', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('22', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('23', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('24', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('27', 'APB2JTAG_REENABLE', 'Enable APB2JTAG_REENABLE feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('30', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('32', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('33', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('36', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('37', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('38', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('39', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('40', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('41', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('42', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('43', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('44', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('45', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('46', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('47', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('48', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('49', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('50', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('51', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('52', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('53', 'DDRSS_SCANDUMP_REENABLE', 'Enable DDRSS_SCANDUMP_REENABLE feature.'),
-            ('54', 'DEBUGBUS_DISABLE_REENABLE', 'Enable DEBUGBUS_DISABLE_REENABLE feature.'),
-            ('55', 'DCC_DISABLE_REENABLE', 'Enable DCC_DISABLE_REENABLE feature.'),
-            ('56', 'EUD_DISABLE_REENABLE', 'Enable EUD_DISABLE_REENABLE feature.'),
-            ('57', 'SMMU_SCAN_DUMP_REENABLE', 'Enable SMMU_SCAN_DUMP_REENABLE feature.'),
-            ('58', 'SP_DISABLE_REENABLE', 'Enable SP_DISABLE_REENABLE feature.'),
-        ],
+    '0xa023': {
+        ('debug_vector', 'APB2JTAG_REENABLE'): 'Reenable the APB2JTAG feature.',
+        ('mem_dump_policy_vector', 'GPU-ENCRYPTED'): 'Enable GPU Memdump encrypted.',
+        ('mem_dump_policy_vector', 'GPU-UNENCRYPTED'): 'Enable GPU Memdump unencrypted.',
     },
-    '0xa02a': {  # maili / SM8950
-        'debug_vector': [
-            ('0', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('1', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('2', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('3', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('4', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('5', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('6', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('7', 'SHRM_NIDEN', 'Enable SHRM_NIDEN (SHRM Non-Invasive Debug).'),
-            ('8', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('9', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('10', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('11', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('12', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('13', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('14', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('15', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('16', 'SOCCP_DBGEN', 'Enable SOCCP_DBGEN (SOCCP Mission Mode Invasive Debug).'),
-            ('17', 'SOCCP_NIDEN', 'Enable SOCCP_NIDEN (SOCCP Mission Mode Non-Invasive Debug).'),
-            ('20', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('21', 'MSTR_SCANDUMP_REENABLE', 'Reenable the primary SCANDUMP control.'),
-            ('22', 'MSTR_MEMDUMP_REENABLE', 'Reenable the primary MEMDUMP control.'),
-            ('23', 'APB2JTAG_REENABLE', 'Reenable the APB2JTAG feature.'),
-            ('24', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('25', 'DEBUGBUS_REENABLE', 'Reenable the DEBUGBUS feature.'),
-            ('26', 'DCC_REENABLE', 'Reenable the DCC feature.'),
-            ('27', 'EUD_REENABLE', 'Reenable the EUD feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('30', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('31', 'NCC_MICRO_DBGEN', 'Enable NCC_MICRO_DBGEN (NCC Invasive Debug).'),
-            ('32', 'NCC_MICRO_NIDEN', 'Enable NCC_MICRO_NIDEN (NCC Non-Invasive Debug).'),
-            ('33', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('34', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('35', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('36', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('37', 'MSS_SCALAR_TRUSTED_DBGEN', 'Enable MSS_SCALAR_TRUSTED_DBGEN (Modem SCALAR Trusted Invasive Debug).'),
-            ('38', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('39', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('40', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('41', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('42', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('43', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('44', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('45', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('46', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('47', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('48', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('49', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('50', 'PDP_DBGEN', 'Enable PDP_DBGEN (PDP Invasive Debug).'),
-            ('51', 'PDP_NIDEN', 'Enable PDP_NIDEN (PDP Non-Invasive Debug).'),
-            ('52', 'EVA_DBGEN', 'Enable EVA_DBGEN (EVA Invasive Debug).'),
-            ('53', 'EVA_NIDEN', 'Enable EVA_NIDEN (EVA Non-Invasive Debug).'),
-            ('54', 'WPSS_DBGEN', 'Enable WPSS_DBGEN (WPSS Invasive Debug).'),
-            ('55', 'WPSS_NIDEN', 'Enable WPSS_NIDEN (WPSS Non-Invasive Debug).'),
-            ('56', 'QECP_DBGEN', 'Enable QECP_DBGEN (QECP Invasive Debug).'),
-            ('57', 'QECP_NIDEN', 'Enable QECP_NIDEN (QECP Non-Invasive Debug).'),
-        ],
-        'ip_scan_dump_policy_vector': [
-            ('0', 'GPU-UNENCRYPTED', 'Enable GPU Scandump unencrypted.'),
-            ('1', 'GPU-ENCRYPTED', 'Enable GPU Scandump encrypted.'),
-            ('2', 'DDRSS-UNENCRYPTED', 'Enable DDRSS Scandump unencrypted.'),
-            ('3', 'DDRSS-ENCRYPTED', 'Enable DDRSS Scandump encrypted.'),
-            ('4', 'SMMU-UNENCRYPTED', 'Enable SMMU Scandump unencrypted.'),
-            ('5', 'SMMU-ENCRYPTED', 'Enable SMMU Scandump encrypted.'),
-        ],
-        'mem_dump_policy_vector': [
-            ('0', 'GPU-UNENCRYPTED', 'Enable GPU Memdump unencrypted.'),
-            ('1', 'GPU-ENCRYPTED', 'Enable GPU Memdump encrypted.'),
-        ],
-        'qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-            ('24', 'QECP-DEBUG-UNENCRYPTED', 'Enable QECP Data Capture Dump unencrypted.'),
-            ('25', 'QECP-DEBUG-ENCRYPTED', 'Enable QECP Capture Dump encrypted.'),
-        ],
-        'rt_qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-            ('24', 'QECP-DEBUG-UNENCRYPTED', 'Enable QECP Data Capture Dump unencrypted.'),
-            ('25', 'QECP-DEBUG-ENCRYPTED', 'Enable QECP Capture Dump encrypted.'),
-        ],
-    },
-    '0xa023': {  # hawi / SM8975
-        'debug_vector': [
-            ('0', 'TMEROM_DBGEN', 'Enable TMEROM_DBGEN (TMEROM Invasive Debug).'),
-            ('1', 'TMEROM_NIDEN', 'Enable TMEROM_NIDEN (TMEROM Non-Invasive Debug).'),
-            ('2', 'TMERAM_DBGEN', 'Enable TMERAM_DBGEN (TMERAM Invasive Debug).'),
-            ('3', 'TMERAM_NIDEN', 'Enable TMERAM_NIDEN (TMERAM Non-Invasive Debug).'),
-            ('4', 'AOP_DBGEN', 'Enable AOP_DBGEN (AOP Invasive Debug).'),
-            ('5', 'AOP_NIDEN', 'Enable AOP_NIDEN (AOP Non-Invasive Debug).'),
-            ('6', 'SHRM_DBGEN', 'Enable SHRM_DBGEN (SHRM Invasive Debug).'),
-            ('7', 'SHRM_NIDEN', 'Enable SHRM_NIDEN (SHRM Non-Invasive Debug).'),
-            ('8', 'CPUCP_DBGEN', 'Enable CPUCP_DBGEN (CPUCP Invasive Debug).'),
-            ('9', 'CPUCP_NIDEN', 'Enable CPUCP_NIDEN (CPUCP Non-Invasive Debug).'),
-            ('10', 'QSEE_DBGEN', 'Enable QSEE_DBGEN (QSEE/TZ/APPS Secure Invasive Debug).'),
-            ('11', 'QSEE_NIDEN', 'Enable QSEE_NIDEN (QSEE/TZ/APPS Secure Non-Invasive Debug).'),
-            ('12', 'APPS_DBGEN', 'Enable APPS_DBGEN (APPS Non-Secure Invasive Debug).'),
-            ('13', 'APPS_NIDEN', 'Enable APPS_NIDEN (APPS Non-Secure Non-Invasive Debug).'),
-            ('14', 'DAP_DBGEN', 'Enable DAP_DBGEN (DAP Invasive Debug).'),
-            ('15', 'DAP_NIDEN', 'Enable DAP_NIDEN (DAP Non-Invasive Debug).'),
-            ('16', 'SOCCP_DBGEN', 'Enable SOCCP_DBGEN (SOCCP Mission Mode Invasive Debug).'),
-            ('17', 'SOCCP_NIDEN', 'Enable SOCCP_NIDEN (SOCCP Mission Mode Non-Invasive Debug).'),
-            ('20', 'APPS_SCANDUMP_REENABLE', 'Enable APPS_SCANDUMP_REENABLE feature.'),
-            ('21', 'MSTR_SCANDUMP_REENABLE', 'Reenable the primary SCANDUMP control.'),
-            ('22', 'MSTR_MEMDUMP_REENABLE', 'Reenable the primary MEMDUMP control.'),
-            ('23', 'APB2JTAG_REENABLE', 'Reenable the APB2JTAG feature.'),
-            ('24', 'LPC', 'Enable LPC (LPC Debug features).'),
-            ('25', 'DEBUGBUS_REENABLE', 'Reenable the DEBUGBUS feature.'),
-            ('26', 'DCC_REENABLE', 'Reenable the DCC feature.'),
-            ('27', 'EUD_REENABLE', 'Reenable the EUD feature.'),
-            ('28', 'GPU_PRIVATE_DBGEN', 'Enable GPU_PRIVATE_DBGEN (GPU_PRIVATE Invasive Debug).'),
-            ('29', 'GPU_DBGEN', 'Enable GPU_DBGEN (GPU Invasive Debug).'),
-            ('30', 'GPU_NIDEN', 'Enable GPU_NIDEN (GPU Non-Invasive Debug).'),
-            ('31', 'NCC_MICRO_DBGEN', 'Enable NCC_MICRO_DBGEN (NCC Invasive Debug).'),
-            ('32', 'NCC_MICRO_NIDEN', 'Enable NCC_MICRO_NIDEN (NCC Non-Invasive Debug).'),
-            ('33', 'MSS_VECTOR_DBGEN', 'Enable MSS_VECTOR_DBGEN (Modem VECTOR Invasive Debug).'),
-            ('34', 'MSS_VECTOR_NIDEN', 'Enable MSS_VECTOR_NIDEN (Modem VECTOR Non-Invasive Debug).'),
-            ('35', 'MSS_SCALAR_DBGEN', 'Enable MSS_SCALAR_DBGEN (Modem SCALAR Invasive Debug).'),
-            ('36', 'MSS_SCALAR_NIDEN', 'Enable MSS_SCALAR_NIDEN (Modem SCALAR Non-Invasive Debug).'),
-            ('37', 'MSS_SCALAR_TRUSTED_DBGEN', 'Enable MSS_SCALAR_TRUSTED_DBGEN (Modem SCALAR Trusted Invasive Debug).'),
-            ('38', 'TITAN_DBGEN', 'Enable TITAN_DBGEN (TITAN/Camera Invasive Debug).'),
-            ('39', 'TITAN_NIDEN', 'Enable TITAN_NIDEN (TITAN/Camera Non-Invasive Debug).'),
-            ('40', 'LPASS_DBGEN', 'Enable LPASS_DBGEN (LPASS/ADSP/Audio Invasive Debug).'),
-            ('41', 'LPASS_NIDEN', 'Enable LPASS_NIDEN (LPASS/ADSP/Audio Non-Invasive Debug).'),
-            ('42', 'TURING_DBGEN', 'Enable TURING_DBGEN (TURING/CDSP/Compute Invasive Debug).'),
-            ('43', 'TURING_NIDEN', 'Enable TURING_NIDEN (TURING/CDSP/Compute Non-Invasive Debug).'),
-            ('44', 'IRIS_DBGEN', 'Enable IRIS_DBGEN (IRIS/Video Invasive Debug).'),
-            ('45', 'IRIS_NIDEN', 'Enable IRIS_NIDEN (IRIS/Video Non-Invasive Debug).'),
-            ('46', 'MDSS_DBGEN', 'Enable MDSS_DBGEN (MDSS/Display Invasive Debug).'),
-            ('47', 'MDSS_NIDEN', 'Enable MDSS_NIDEN (MDSS/Display Non-Invasive Debug).'),
-            ('48', 'DDRSS_DBGEN', 'Enable DDRSS_DBGEN (DDRSS Invasive Debug).'),
-            ('49', 'DDRSS_NIDEN', 'Enable DDRSS_NIDEN (DDRSS Non-Invasive Debug).'),
-            ('50', 'PDP_DBGEN', 'Enable PDP_DBGEN (PDP Invasive Debug).'),
-            ('51', 'PDP_NIDEN', 'Enable PDP_NIDEN (PDP Non-Invasive Debug).'),
-            ('52', 'EVA_DBGEN', 'Enable EVA_DBGEN (EVA Invasive Debug).'),
-            ('53', 'EVA_NIDEN', 'Enable EVA_NIDEN (EVA Non-Invasive Debug).'),
-            ('56', 'QECP_DBGEN', 'Enable QECP_DBGEN (QECP Invasive Debug).'),
-            ('57', 'QECP_NIDEN', 'Enable QECP_NIDEN (QECP Non-Invasive Debug).'),
-        ],
-        'ip_scan_dump_policy_vector': [
-            ('0', 'GPU-UNENCRYPTED', 'Enable GPU Scandump unencrypted.'),
-            ('1', 'GPU-ENCRYPTED', 'Enable GPU Scandump encrypted.'),
-            ('2', 'DDRSS-UNENCRYPTED', 'Enable DDRSS Scandump unencrypted.'),
-            ('3', 'DDRSS-ENCRYPTED', 'Enable DDRSS Scandump encrypted.'),
-            ('4', 'SMMU-UNENCRYPTED', 'Enable SMMU Scandump unencrypted.'),
-            ('5', 'SMMU-ENCRYPTED', 'Enable SMMU Scandump encrypted.'),
-        ],
-        'mem_dump_policy_vector': [
-            ('0', 'GPU-UNENCRYPTED', 'Enable GPU Memdump unencrypted.'),
-            ('1', 'GPU-ENCRYPTED', 'Enable GPU Memdump encrypted.'),
-        ],
-        'qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-            ('24', 'QECP-DEBUG-UNENCRYPTED', 'Enable QECP Data Capture Dump unencrypted.'),
-            ('25', 'QECP-DEBUG-ENCRYPTED', 'Enable QECP Capture Dump encrypted.'),
-        ],
-        'rt_qad_dump_policy_vector': [
-            ('0', 'APPS-NON-SECURE-UNENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump unencrypted.'),
-            ('1', 'APPS-NON-SECURE-ENCRYPTED', 'Enable APPS Non-Secure Data Capture Dump encrypted.'),
-            ('2', 'APPS-SECURE-UNENCRYPTED', 'Enable APPS Secure Data Capture Dump unencrypted.'),
-            ('3', 'APPS-SECURE-ENCRYPTED', 'Enable APPS Secure Data Capture Dump encrypted.'),
-            ('8', 'DEBUG-UNENCRYPTED', 'Enable DEBUG Data Capture Dump unencrypted.'),
-            ('9', 'DEBUG-ENCRYPTED', 'Enable DEBUG Data Capture Dump encrypted.'),
-            ('10', 'AOP-UNENCRYPTED', 'Enable AOP Data Capture Dump unencrypted.'),
-            ('11', 'AOP-ENCRYPTED', 'Enable AOP Data Capture Dump encrypted.'),
-            ('12', 'MODEM-UNENCRYPTED', 'Enable Modem Data Capture Dump unencrypted.'),
-            ('13', 'MODEM-ENCRYPTED', 'Enable Modem Data Capture Dump encrypted.'),
-            ('24', 'QECP-DEBUG-UNENCRYPTED', 'Enable QECP Data Capture Dump unencrypted.'),
-            ('25', 'QECP-DEBUG-ENCRYPTED', 'Enable QECP Capture Dump encrypted.'),
-        ],
+    '0xa02a': {
+        ('debug_vector', 'APB2JTAG_REENABLE'): 'Reenable the APB2JTAG feature.',
+        ('debug_vector', 'WPSS_DBGEN'): 'WPSS Invasive Debug',
+        ('debug_vector', 'WPSS_NIDEN'): 'WPSS Non-Invasive Debug',
+        ('mem_dump_policy_vector', 'GPU-ENCRYPTED'): 'Enable GPU Memdump encrypted.',
+        ('mem_dump_policy_vector', 'GPU-UNENCRYPTED'): 'Enable GPU Memdump unencrypted.',
     },
 }
+
+# bit layout per chipset generation, "OPTION@bit ...". two names on one bit
+# (LPC@31 LPC_IGNORE@31) is a rename, not a clash - no chipset has both.
+DEBUG_LAYOUTS = {
+    'dbg_kaanapali':
+        'TMEROM_DBGEN@0 TMEROM_NIDEN@1 TMERAM_DBGEN@2 TMERAM_NIDEN@3 AOP_DBGEN@4 AOP_NIDEN@5 ' +
+        'SHRM_DBGEN@6 SHRM_NIDEN@7 CPUCP_DBGEN@8 CPUCP_NIDEN@9 QSEE_DBGEN@10 QSEE_NIDEN@11 ' +
+        'APPS_DBGEN@12 APPS_NIDEN@13 DAP_DBGEN@14 DAP_NIDEN@15 SOCCP_DBGEN@16 SOCCP_NIDEN@17 ' +
+        'SOCCP_CRASHDBG_DBGEN@18 GPU_SCANDUMP_REENABLE@19 APPS_SCANDUMP_REENABLE@20 ' +
+        'DDRSS_SCANDUMP_REENABLE@21 MSTR_SCANDUMP_REENABLE@21 SMMU_SCANDUMP_REENABLE@22 ' +
+        'MSTR_MEMDUMP_REENABLE@22 APB2JTAG_REENABLE@23 LPC@24 DEBUGBUS_REENABLE@25 DCC_REENABLE@26 ' +
+        'EUD_REENABLE@27 GPU_PRIVATE_DBGEN@28 GPU_DBGEN@29 GPU_NIDEN@30 NCC_MICRO_DBGEN@31 ' +
+        'NCC_MICRO_NIDEN@32 MSS_VECTOR_DBGEN@33 MSS_VECTOR_NIDEN@34 MSS_SCALAR_DBGEN@35 ' +
+        'MSS_SCALAR_NIDEN@36 MSS_SCALAR_TRUSTED_DBGEN@37 TITAN_DBGEN@38 TITAN_NIDEN@39 ' +
+        'LPASS_DBGEN@40 LPASS_NIDEN@41 TURING_DBGEN@42 TURING_NIDEN@43 IRIS_DBGEN@44 IRIS_NIDEN@45 ' +
+        'MDSS_DBGEN@46 MDSS_NIDEN@47 DDRSS_DBGEN@48 DDRSS_NIDEN@49 PDP_DBGEN@50 PDP_NIDEN@51 ' +
+        'EVA_DBGEN@52 EVA_NIDEN@53 WPSS_DBGEN@54 WPSS_NIDEN@55 QECP_DBGEN@56 QECP_NIDEN@57',
+    'dbg_pakala':
+        'SECURE_BOOT_DISABLE@2 SOCCP_DBGEN@4 SOCCP_NIDEN@5 TIC_REENABLE@6 SOCCP_CRASHDBG_DBGEN@7 ' +
+        'NCC_MICRO_DBGEN@8 NCC_MICRO_NIDEN@9 CMSR_SW_MODE_REENABLE@10 TMEROM_DBGEN@11 ' +
+        'TMEROM_NIDEN@12 TMERAM_DBGEN@13 TMERAM_NIDEN@14 AOP_DBGEN@15 AOP_NIDEN@16 SHRM_DBGEN@17 ' +
+        'CPUCP_DBGEN@19 CPUCP_NIDEN@20 MSS_VECTOR_DBGEN@21 MSS_VECTOR_NIDEN@22 QSEE_DBGEN@23 ' +
+        'QSEE_NIDEN@24 DDRSS_MACH9_FUSE_BIST_REENABLE@25 ' +
+        'DDRSS_MACH9_FUSE_ECC_SYNC_UNCORR_DATA_REENABLE@26 APB2JTAG_REENABLE@27 GPU_PRIVATE_DBGEN@28 ' +
+        'APPS_DBGEN@29 APPS_NIDEN@30 LPC@31 MSS_SCALAR_DBGEN@32 MSS_SCALAR_NIDEN@33 TITAN_DBGEN@36 ' +
+        'TITAN_NIDEN@37 LPASS_DBGEN@38 LPASS_NIDEN@39 TURING_DBGEN@40 TURING_NIDEN@41 IRIS_DBGEN@42 ' +
+        'IRIS_NIDEN@43 MDSS_DBGEN@44 MDSS_NIDEN@45 DDRSS_DBGEN@46 DDRSS_NIDEN@47 GPU_DBGEN@48 ' +
+        'GPU_NIDEN@49 DAP_DBGEN@50 DAP_NIDEN@51 APPS_SCANDUMP_REENABLE@52 DDRSS_SCANDUMP_REENABLE@53 ' +
+        'DEBUGBUS_DISABLE_REENABLE@54 DCC_DISABLE_REENABLE@55 EUD_DISABLE_REENABLE@56 ' +
+        'SMMU_SCAN_DUMP_REENABLE@57 SP_DISABLE_REENABLE@58 SEC_BOOT_GPIO@59',
+    'dbg_waipio':
+        'SECURE_BOOT_DISABLE@2 WPSS_DBGEN@4 WPSS_NIDEN@5 TIC_REENABLE@6 DDR_I_MC4@7 DDR_I_MC5@8 ' +
+        'WCSS_DBGEN@9 WCSS_NIDEN@10 TMEROM_DBGEN@11 TMEROM_NIDEN@12 TMERAM_DBGEN@13 TMERAM_NIDEN@14 ' +
+        'AOP_DBGEN@15 AOP_NIDEN@16 SHRM_DBGEN@17 SHRM_NIDEN@18 CPUCP_DBGEN@19 CPUCP_NIDEN@20 ' +
+        'MSS_VECTOR_DBGEN@21 MSS_VECTOR_NIDEN@22 QSEE_DBGEN@23 QSEE_NIDEN@24 PIMEM_DBGEN@25 ' +
+        'PIMEM_NIDEN@26 APB2JTAG_REENABLE@27 GPU_PRIVATE_DBGEN@28 APPS_DBGEN@29 APPS_NIDEN@30 LPC@31 ' +
+        'LPC_IGNORE@31 MSS_SCALAR_DBGEN@32 MSS_SCALAR_NIDEN@33 SSC_DBGEN@34 SSC_NIDEN@35 ' +
+        'TITAN_DBGEN@36 TITAN_NIDEN@37 LPASS_DBGEN@38 LPASS_NIDEN@39 TURING_DBGEN@40 TURING_NIDEN@41 ' +
+        'IRIS_DBGEN@42 IRIS_NIDEN@43 MDSS_DBGEN@44 MDSS_NIDEN@45 DDRSS_DBGEN@46 DDRSS_NIDEN@47 ' +
+        'GPU_DBGEN@48 GPU_NIDEN@49 DAP_DBGEN@50 DAP_NIDEN@51 APPS_SCANDUMP_REENABLE@52 ' +
+        'DDRSS_SCANDUMP_REENABLE@53 DEBUGBUS_DISABLE_REENABLE@54 DCC_DISABLE_REENABLE@55 ' +
+        'EUD_DISABLE_REENABLE@56 SMMU_SCAN_DUMP_REENABLE@57 SP_DISABLE_REENABLE@58 SEC_BOOT_GPIO@59 ' +
+        'DISABLE_SEC_BOOT_GPIO@59',
+    'ipscan_hawi':
+        'GPU-UNENCRYPTED@0 GPU-ENCRYPTED@1 DDRSS-UNENCRYPTED@2 DDRSS-ENCRYPTED@3 SMMU-UNENCRYPTED@4 ' +
+        'SMMU-ENCRYPTED@5',
+    'ipscan_pakala':
+        'SMMU-UNENCRYPTED@0 SMMU-ENCRYPTED@1 GPU-UNENCRYPTED@2 GPU-ENCRYPTED@3 UBWCP-UNENCRYPTED@4 ' +
+        'UBWCP-ENCRYPTED@5 DDRSS-UNENCRYPTED@6 DDRSS-ENCRYPTED@7',
+    'memdump':
+        'GPU-UNENCRYPTED@0 GPU-ENCRYPTED@1',
+    'qad':
+        'APPS-NON-SECURE-UNENCRYPTED@0 APPS-NON-SECURE-ENCRYPTED@1 APPS-SECURE-UNENCRYPTED@2 ' +
+        'APPS-SECURE-ENCRYPTED@3 DEBUG-UNENCRYPTED@8 DEBUG-ENCRYPTED@9 AOP-UNENCRYPTED@10 ' +
+        'AOP-ENCRYPTED@11 MODEM-UNENCRYPTED@12 MODEM-ENCRYPTED@13 QECP-DEBUG-UNENCRYPTED@24 ' +
+        'QECP-DEBUG-ENCRYPTED@25',
+    'rtqad':
+        'APPS-NON-SECURE-UNENCRYPTED@0 APPS-NON-SECURE-ENCRYPTED@1 APPS-SECURE-UNENCRYPTED@2 ' +
+        'APPS-SECURE-ENCRYPTED@3 DEBUG-UNENCRYPTED@8 DEBUG-ENCRYPTED@9 AOP-UNENCRYPTED@10 ' +
+        'AOP-ENCRYPTED@11 MODEM-UNENCRYPTED@12 MODEM-ENCRYPTED@13 QECP-DEBUG-UNENCRYPTED@24 ' +
+        'QECP-DEBUG-ENCRYPTED@25',
+}
+
+# soc -> kind -> (layout, edits). edit: '-OPTION' absent, 'OPTION@bit' moved/added.
+DEBUG_VECTORS = {
+    '0xa001': {  # WAIPIO / SM8450
+        'debug_vector': ('dbg_waipio',
+            '-DDR_I_MC4 -DDR_I_MC5 -DISABLE_SEC_BOOT_GPIO -LPC -LPC_IGNORE -SEC_BOOT_GPIO ' +
+            '-WCSS_DBGEN -WCSS_NIDEN -WPSS_DBGEN -WPSS_NIDEN'),
+    },
+    '0xa003': {  # KAILUA / SM8550
+        'debug_vector': ('dbg_waipio',
+            '-DDR_I_MC4 -DDR_I_MC5 -DISABLE_SEC_BOOT_GPIO -LPC -LPC_IGNORE -PIMEM_DBGEN -PIMEM_NIDEN ' +
+            '-SEC_BOOT_GPIO -SSC_DBGEN -SSC_NIDEN -WCSS_DBGEN -WCSS_NIDEN -WPSS_DBGEN -WPSS_NIDEN'),
+    },
+    '0xa004': {  # FILLMORE / SM7450
+        'debug_vector': ('dbg_waipio',
+            '-DISABLE_SEC_BOOT_GPIO -LPC -LPC_IGNORE -SEC_BOOT_GPIO -SSC_DBGEN -SSC_NIDEN ' +
+            '-WCSS_DBGEN -WCSS_NIDEN'),
+    },
+    '0xa005': {  # NETRANI / SM6450
+        'debug_vector': ('dbg_waipio',
+            '-DISABLE_SEC_BOOT_GPIO -IRIS_NIDEN -LPC -LPC_IGNORE -MDSS_DBGEN -MDSS_NIDEN ' +
+            '-SEC_BOOT_GPIO -SSC_DBGEN -SSC_NIDEN'),
+    },
+    '0xa00c': {  # LANAI / SM8650
+        'debug_vector': ('dbg_waipio',
+            '-DDR_I_MC4 -DDR_I_MC5 -DISABLE_SEC_BOOT_GPIO -LPC_IGNORE -PIMEM_DBGEN -PIMEM_NIDEN ' +
+            '-SHRM_NIDEN -SSC_DBGEN -SSC_NIDEN -WCSS_DBGEN -WCSS_NIDEN -WPSS_DBGEN -WPSS_NIDEN'),
+    },
+    '0xa010': {  # CLARENCE / SM4450
+        'debug_vector': ('dbg_waipio',
+            '-IRIS_NIDEN -LPC -MDSS_DBGEN -MDSS_NIDEN -SEC_BOOT_GPIO -SHRM_NIDEN -SSC_DBGEN ' +
+            '-SSC_NIDEN -TURING_DBGEN -TURING_NIDEN'),
+    },
+    '0xa012': {  # PAKALA / SM8750
+        'debug_vector': ('dbg_pakala', ''),
+        'ip_scan_dump_policy_vector': ('ipscan_pakala', '-DDRSS-ENCRYPTED -DDRSS-UNENCRYPTED'),
+        'qad_dump_policy_vector': ('qad', '-QECP-DEBUG-ENCRYPTED -QECP-DEBUG-UNENCRYPTED'),
+    },
+    '0xa013': {  # PALAWAN / SM8635, SM7675
+        'debug_vector': ('dbg_waipio',
+            '-DDR_I_MC4 -DDR_I_MC5 -DISABLE_SEC_BOOT_GPIO -LPC_IGNORE -PIMEM_DBGEN -PIMEM_NIDEN ' +
+            '-SHRM_NIDEN -SSC_DBGEN -SSC_NIDEN -WCSS_DBGEN -WCSS_NIDEN'),
+    },
+    '0xa01b': {  # KAANAPALI / SM8850
+        'debug_vector': ('dbg_kaanapali',
+            '-MSTR_MEMDUMP_REENABLE -MSTR_SCANDUMP_REENABLE -QECP_DBGEN -QECP_NIDEN -SHRM_NIDEN ' +
+            '-WPSS_DBGEN -WPSS_NIDEN'),
+        'ip_scan_dump_policy_vector': ('ipscan_pakala', '-UBWCP-ENCRYPTED -UBWCP-UNENCRYPTED'),
+        'qad_dump_policy_vector': ('qad', '-QECP-DEBUG-ENCRYPTED -QECP-DEBUG-UNENCRYPTED'),
+    },
+    '0xa022': {  # MOLOKAI / SM8845
+        'debug_vector': ('dbg_kaanapali', '-MSTR_MEMDUMP_REENABLE -MSTR_SCANDUMP_REENABLE -QECP_DBGEN -QECP_NIDEN -SHRM_NIDEN'),
+        'ip_scan_dump_policy_vector': ('ipscan_pakala', '-UBWCP-ENCRYPTED -UBWCP-UNENCRYPTED'),
+        'qad_dump_policy_vector': ('qad', '-QECP-DEBUG-ENCRYPTED -QECP-DEBUG-UNENCRYPTED'),
+    },
+    '0xa023': {  # HAWI / SM8975
+        'debug_vector': ('dbg_kaanapali',
+            '-DDRSS_SCANDUMP_REENABLE -GPU_SCANDUMP_REENABLE -SMMU_SCANDUMP_REENABLE ' +
+            '-SOCCP_CRASHDBG_DBGEN -WPSS_DBGEN -WPSS_NIDEN'),
+        'ip_scan_dump_policy_vector': ('ipscan_hawi', ''),
+        'mem_dump_policy_vector': ('memdump', ''),
+        'qad_dump_policy_vector': ('qad', ''),
+        'rt_qad_dump_policy_vector': ('rtqad', ''),
+    },
+    '0xa02a': {  # MAILI / SM8950
+        'debug_vector': ('dbg_kaanapali',
+            '-DDRSS_SCANDUMP_REENABLE -GPU_SCANDUMP_REENABLE -SMMU_SCANDUMP_REENABLE ' +
+            '-SOCCP_CRASHDBG_DBGEN'),
+        'ip_scan_dump_policy_vector': ('ipscan_hawi', ''),
+        'mem_dump_policy_vector': ('memdump', ''),
+        'qad_dump_policy_vector': ('qad', ''),
+        'rt_qad_dump_policy_vector': ('rtqad', ''),
+    },
+}
+
+def _option_desc(kind, oid, per_soc):
+    """rebuild a description from what the option id already says"""
+    text = per_soc.get((kind, oid), DEBUG_OPTION_DESC.get(oid))
+    if text is None:
+        return f'Enable {oid} feature.'
+    return text if text.endswith('.') else f'Enable {oid} ({text}).'
+
+def _expand_debug_vectors():
+    """DEBUG_LAYOUTS + DEBUG_VECTORS -> {soc: {kind: [(bit, id, description)]}}."""
+    out = {}
+    for soc, kinds in DEBUG_VECTORS.items():
+        per = DEBUG_DESC_PER_SOC.get(soc, {})
+        for kind, (layout, edits) in kinds.items():
+            bits = {}
+            for item in DEBUG_LAYOUTS[layout].split():
+                oid, _, bit = item.partition('@')
+                bits[oid] = bit
+            for edit in edits.split():
+                if edit.startswith('-'):
+                    bits.pop(edit[1:], None)
+                else:
+                    oid, _, bit = edit.partition('@')
+                    bits[oid] = bit
+            # profiles list options by ascending bit, so sorting restores the order
+            out.setdefault(soc, {})[kind] = [
+                (bit, oid, _option_desc(kind, oid, per))
+                for oid, bit in sorted(bits.items(), key=lambda kv: int(kv[1]))]
+    return out
+
+DEFAULT_DEBUG_OPTIONS = _expand_debug_vectors()
 
 def load_security_profiles(paths):
     # soc hw version (lower) -> {vector kind: [(bit spec, id, description)]}
@@ -2330,7 +1908,10 @@ def load_security_profiles(paths):
     for p in paths or []:
         try:
             root = ET.parse(p).getroot()
-        except Exception:
+        except Exception as e:
+            # a mistyped path used to be ignored in silence, leaving the user to
+            # think the profile had been applied
+            print(c(RED, f"  --security-profile {p}: cannot read ({e})"))
             continue
         socs = []
         for e in root.iter():
@@ -2400,6 +1981,8 @@ def load_security_profiles(paths):
                 sw_ids[sid] = img.get('id') if not prev else f"{prev} / {img.get('id')}"
         if sw_ids:
             data['sw_ids'] = sw_ids
+        if not socs:
+            print(c(YELLOW, f"  --security-profile {p}: no <soc_hw_versions>, ignored"))
         for soc in socs:
             base = prof.setdefault(soc, {})
             for k, v in data.items():
@@ -2435,7 +2018,12 @@ def _tme_find(d, name):
 def _vec_rows(hexval, options):
     # little-endian value; one row per set bit
     h = hexval[2:] if hexval.startswith('0x') else hexval
-    v = int.from_bytes(bytes.fromhex(h), 'little')
+    try:
+        # every vector tag is a byteArray so h is even, but an enum fallback can
+        # render an odd number of nibbles - pad rather than raise on it
+        v = int.from_bytes(bytes.fromhex(h.zfill(len(h) + len(h) % 2)), 'little')
+    except ValueError:
+        return None
     bmap = {}
     for spec, oid, desc in options:
         rng = range(int(spec.split('-')[0]), int(spec.split('-')[1]) + 1) if '-' in spec else [int(spec)]
@@ -2512,9 +2100,13 @@ def is_multi_image_segment(seg):
 def print_multi_image_segment(seg):
     fmt = '<4sI' + 'Q' * MI_NUM_RESERVED + 'II'
     hdr_size = struct.calcsize(fmt)
+    section("Multi-Image Segment Header")
+    if len(seg) < hdr_size:
+        print(c(RED, f"  Truncated: a multi-image header is {hdr_size} bytes,"
+                     f" the segment has {len(seg)}."))
+        return
     vals = struct.unpack_from(fmt, seg, 0)
     version, num_entries, algo = vals[1], vals[-2], vals[-1]
-    section("Multi-Image Segment Header")
     field("Magic", vals[0].decode('latin1'))
     field("Version", version)
     field("Number of Image Entries", num_entries)
@@ -2523,14 +2115,20 @@ def print_multi_image_segment(seg):
         hlen = MI_HASH_LEN.get(algo, 48)
         efmt = f'<II{hlen}s'
         esz = struct.calcsize(efmt)
+        fits = max(0, len(seg) - hdr_size) // esz
+        if num_entries > fits:
+            print(c(RED, f"  Truncated: header declares {num_entries} entries,"
+                         f" only {fits} fit in the segment."))
+            num_entries = fits
         rows = [('Index', 'Software ID', 'Secondary Software ID', 'Hash')]
         off = hdr_size
         for i in range(num_entries):
             sw, ssw, h = struct.unpack_from(efmt, seg, off)
             rows.append((str(i), hexs(sw), hexs(ssw), h.hex()))
             off += esz
-        section("Multi-Image Segment Entries")
-        print(_render_table(rows))
+        if len(rows) > 1:
+            section("Multi-Image Segment Entries")
+            print(_render_table(rows))
 
 # sec_dat / SEC-ELF fuse image (magic ca51723b 296f122a). region/operation names
 # and struct layouts are taken from sectools common/parser/sec_dat.
@@ -2547,1962 +2145,664 @@ SECDAT_REGION_V3 = {0: 'OEM_SEC_BOOT', 1: 'OEM_PK_HASH', 2: 'SEC_HW_KEY', 3: 'OE
     9: 'MRC_2_0', 10: 'OEM_SPARE', 11: 'OEM_PRODUCT_SEED', 12: 'TME_RW_PERM', 13: 'TME_FEC_EN',
     14: 'TME_OEM', 15: 'TME_SPARE', 16: 'OEM_SECURE'}
 SECDAT_OP_V3 = {0: 'BLOW', 1: 'BLOW_RANDOM'}
+# region -> its bitfield names, once, in a fixed order. ';' separated: a few
+# msm8996 names contain spaces. only regions where this beats writing the
+# names on every row are listed; the rest stay inline in FUSE_ROWS.
+FUSE_FIELDS = {
+    'DEBUG_DISABLE':
+        'SHRM_DBGEN_DISABLE;SHRM_NIDEN_DISABLE;CPUCP_DBGEN_DISABLE;CPUCP_NIDEN_DISABLE;' +
+        'QSEE_DBGEN_DISABLE;QSEE_NIDEN_DISABLE;PIMEM_DBGEN_DISABLE;PIMEM_NIDEN_DISABLE;' +
+        'APPS_DBGEN_DISABLE;APPS_NIDEN_DISABLE;MSS_SCALAR_DBGEN_DISABLE;MSS_SCALAR_NIDEN_DISABLE;' +
+        'SSC_DBGEN_DISABLE;SSC_NIDEN_DISABLE;TITAN_DBGEN_DISABLE;TITAN_NIDEN_DISABLE;' +
+        'LPASS_DBGEN_DISABLE;LPASS_NIDEN_DISABLE;TURING_DBGEN_DISABLE;TURING_NIDEN_DISABLE;' +
+        'IRIS_DBGEN_DISABLE;IRIS_NIDEN_DISABLE;MDSS_DBGEN_DISABLE;MDSS_NIDEN_DISABLE;' +
+        'DDRSS_DBGEN_DISABLE;DDRSS_NIDEN_DISABLE;GPU_DBGEN_DISABLE;GPU_NIDEN_DISABLE;' +
+        'DAP_DBGEN_DISABLE;DAP_NIDEN_DISABLE;APPS_SCANDUMP_DISABLE;DDRSS_SCANDUMP_DISABLE;' +
+        'DEBUGBUS_DISABLE;DCC_DISABLE;SMMU_SCANDUMP_DISABLE;WPSS_DBGEN_DISABLE;WPSS_NIDEN_DISABLE;' +
+        'WCSS_DBGEN_DISABLE;WCSS_NIDEN_DISABLE;LPC_IGNORE_DISABLE;SOCCP_DBGEN_DISABLE;' +
+        'SOCCP_NIDEN_DISABLE;AOP_NIDEN_DISABLE;PDP_NIDEN_DISABLE;EVA_DBGEN_DISABLE;EVA_NIDEN_DISABLE;' +
+        'MSTR_SCANDUMP_DISABLE;MSTR_MEMDUMP_DISABLE;MSS_SCALAR_TRUSTED_DBGEN_DISABLE',
+    'FUSE_REDUNDANCY_ENABLE': 'MRC_HASH_FEC_ENABLE;OEM_PRODUCT_SEED_FEC_ENABLE',
+    'MRC':
+        'OEM_ROOT_CERT_ACTIVATION_LIST_0;OEM_ROOT_CERT_ACTIVATION_LIST_1;' +
+        'OEM_ROOT_CERT_ACTIVATION_LIST_2;OEM_ROOT_CERT_ACTIVATION_LIST_3;' +
+        'OEM_ROOT_CERT_REVOCATION_LIST_0;OEM_ROOT_CERT_REVOCATION_LIST_1;' +
+        'OEM_ROOT_CERT_REVOCATION_LIST_2;OEM_ROOT_CERT_REVOCATION_LIST_3',
+    'OEM_CONFIG':
+        'E_DLOAD_DISABLE;ENUM_TIMEOUT;FORCE_DLOAD_DISABLE;FORCE_USB_BOOT_GPIO_DISABLE;' +
+        'SDCC_ADMA_DISABLE;FAST_BOOT;PBL_QSPI_BOOT_EDL_ENABLED;SPI_CLK_BOOT_FREQ;' +
+        'PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE;WDOG_EN;PBL_LOG_DISABLE;PBL_USB_TYPE_C_DISABLE;' +
+        'ROOT_CERT_TOTAL_NUM;QSPI_DMA_DISABLE;USB_SS_DISABLE;USB_PIPO_DISABLE;SP_DISABLE;' +
+        'DEBUG_POLICY_DISABLE;PBL_FDL_TIMEOUT_RESET_TO_VAL;SPU_ENABLEMENT_OPTION;SP_FIPS_ENABLE;' +
+        'TZ_SW_CRYPTO_FIPS_ENABLE;SP_FIPS_OVERRIDE;SPU_IAR_ENABLED;SPARE_REG0_SECURE;' +
+        'SPARE_REG1_SECURE;SP_ARI_TEST_MODE_FEATURE_ENABLE;SP_ARI_SUSPENSION_FEATURE_ENABLE;' +
+        'EKU_ENFORCEMENT_EN;DISABLE_RSA;OEM_HW_ID;OEM_PRODUCT_ID;PERIPH_PID;PERIPH_VID;' +
+        'ANTI_ROLLBACK_FEATURE_EN;SPARE_REG2_SECURE;SPARE_REG3_SECURE;PERIPH_CTRL;' +
+        'NO_OPTIONAL_LOADING_IN_PBL;KEY_DEV_ENABLE;DEBUG_UART_BAUDRATE',
+    'OEM_PRODUCT_SEED': 'OEM_PRODUCT_SEED;FEC_128;FEC_129;FEC_130;FEC_214;FEC_215;FEC_216',
+    'OEM_SECURITY_POLICY':
+        'DISALLOW_SOC_DEBUG;ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG;ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES;' +
+        'ENFORCE_OEM_AUTHZ_ON_ROM_PATCH;ACTIVATE_SECURITY_POLICY;OEM_DEVICE_LCS;AUTH_EN;' +
+        'PK_HASH_IN_FUSE;USE_SERIAL_NUM;ROM_PK_HASH_IDX;DISALLOW_TME_DEBUG;DISALLOWSOC_DEBUG;' +
+        'OEM_ALL_DEBUG_DISABLE_FUSE',
+    'OEM_SPARE_0': 'OEM_SPARE_0',
+    'OEM_SPARE_1': 'OEM_SPARE_1',
+    'OEM_SPARE_2': 'OEM_SPARE_2',
+    'OEM_SPARE_3': 'OEM_SPARE_3',
+    'READ_PERMISSIONS': 'OEM_PRODUCT_SEED_READ_DISABLE;OEM_SPARE_0_READ_DISABLE;OEM_SPARE_1_READ_DISABLE',
+    'WRITE_PERMISSIONS':
+        'OEM_SECURITY_POLICY_WRITE_DISABLE;WRITE_PERMISSIONS_WRITE_DISABLE;' +
+        'READ_PERMISSIONS_WRITE_DISABLE;FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE;' +
+        'DEBUG_DISABLE_WRITE_DISABLE;OEM_CONFIG_WRITE_DISABLE;ANTI_ROLLBACK_WRITE_DISABLE;' +
+        'MRC_HASH_WRITE_DISABLE;OEM_PRODUCT_SEED_WRITE_DISABLE;OEM_SPARE_0_WRITE_DISABLE;' +
+        'OEM_SPARE_1_WRITE_DISABLE;OEM_SPARE_2_WRITE_DISABLE;OEM_SPARE_3_WRITE_DISABLE',
+}
 
-# built-in fuse-blow tables per soc (address, region, [(name, bits, recommendation)]),
-# TME socs generated from qualcomm security profiles' <fuse_blowing> regions;
-# msm8996 from the QFPROM Programming Reference (raw addr = 0x70000 + row*8).
-# lets a SEC-ELF / sec.dat fuse file be decoded to the named fuses it blows.
-FUSE_TABLES = {
-    '0xa013': [  # palawan / SM8635, SM7675
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOWSOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('OEM_ALL_DEBUG_DISABLE_FUSE', '32', '0'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', None),
-            ('ROM_PK_HASH_IDX', '39:36', '0x0'),
-        ]),
-        (0x221c00d8, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '8', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '9', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '10', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '12', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '28', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '34', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '35', None),
-        ]),
-        (0x221c00e0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '28', '1'),
-        ]),
-        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '28', '1'),
-        ]),
-        (0x221c00f0, 'DEBUG_DISABLE', [
-            ('SHRM_DBGEN_DISABLE', '6', '1'),
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '12', '1'),
-            ('QSEE_NIDEN_DISABLE', '13', '1'),
-            ('WPSS_DBGEN_DISABLE', '21', '1'),
-            ('WPSS_NIDEN_DISABLE', '22', '1'),
-            ('APPS_DBGEN_DISABLE', '32', '1'),
-            ('APPS_NIDEN_DISABLE', '33', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '34', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '35', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_DBGEN_DISABLE', '48', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('GPU_DBGEN_DISABLE', '50', '1'),
-            ('GPU_NIDEN_DISABLE', '51', '1'),
-            ('DAP_DBGEN_DISABLE', '52', '1'),
-            ('DAP_NIDEN_DISABLE', '53', '1'),
-            ('APPS_SCANDUMP_DISABLE', '54', '1'),
-            ('DDRSS_SCANDUMP_DISABLE', '55', '1'),
-            ('DEBUGBUS_DISABLE', '56', '1'),
-            ('DCC_DISABLE', '57', '1'),
-            ('SMMU_SCANDUMP_DISABLE', '59', '1'),
-        ]),
-        (0x221c0108, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0110, 'OEM_CONFIG', [
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0118, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-        ]),
-        (0x221c0660, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0668, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0670, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0678, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0680, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0688, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0690, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0698, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c06a0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c06a8, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', 'OEM_VALUE'),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c06b0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c06b8, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c06c0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c1340, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1348, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1350, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c1358, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+# soc -> [(row address, region, bits)]. bits lines up with FUSE_FIELDS[region];
+# '-' absent, '17:16' range, '1=0x3' recommended value, a leading '+N' skips
+# the first N names. a region not in FUSE_FIELDS keeps 'NAME@bits=rec;...'.
+FUSE_ROWS = {
+    '0xa001': [  # WAIPIO / SM8450
+        (0x221c01b0, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36'),
+        (0x221c01a0, 'MRC', '17 18 19 20 21 22 23 24'),
+        (0x221c0200, 'WRITE_PERMISSIONS', '6 8 9 10 11 13 17 25 26 31 32'),
+        (0x221c0208, 'READ_PERMISSIONS', '26'),
+        (0x221c0210, 'FUSE_REDUNDANCY_ENABLE', '25 26'),
+        (0x221c0218, 'DEBUG_DISABLE',
+         '6 7 8 9 12 13 14 15 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 ' +
+         '54 55 56 57 59'),
+        (0x221c0230, 'OEM_CONFIG', '0 1 2 3 4 9:5 10 11 13 14 15 16 18:17 19 22 23 27 28 30:29'),
+        (0x221c0238, 'OEM_CONFIG', '+19 2:1 3 4 6 10 12 13 16 17 30 31 47:32 63:48'),
+        (0x221c0240, 'OEM_CONFIG', '+32 15:0 31:16 35:32'),
+        (0x221c0500, 'MRC_HASH', 'MRC_HASH@55:0;FEC_124@62:56'),
+        (0x221c0508, 'MRC_HASH', 'MRC_HASH@55:0;FEC_125@62:56'),
+        (0x221c0510, 'MRC_HASH', 'MRC_HASH@55:0;FEC_126@62:56'),
+        (0x221c0518, 'MRC_HASH', 'MRC_HASH@55:0;FEC_127@62:56'),
+        (0x221c0520, 'MRC_HASH', 'MRC_HASH@55:0;FEC_128@62:56'),
+        (0x221c0528, 'MRC_HASH', 'MRC_HASH@55:0;FEC_129@62:56'),
+        (0x221c0530, 'MRC_HASH', 'MRC_HASH@55:0;FEC_130@62:56'),
+        (0x221c0538, 'MRC_HASH', 'MRC_HASH@55:0;FEC_131@62:56'),
+        (0x221c0540, 'MRC_HASH', 'MRC_HASH@55:0;FEC_132@62:56'),
+        (0x221c0548, 'MRC_HASH', 'MRC_HASH@7:0;FEC_133@62:56'),
+        (0x221c0550, 'OEM_PRODUCT_SEED', '55:0 62:56'),
+        (0x221c0558, 'OEM_PRODUCT_SEED', '55:0 - 62:56'),
+        (0x221c0560, 'OEM_PRODUCT_SEED', '15:0 - - 62:56'),
+        (0x221c0fe0, 'OEM_SPARE_0', '63:0'),
+        (0x221c0fe8, 'OEM_SPARE_0', '63:0'),
+        (0x221c0ff0, 'OEM_SPARE_1', '63:0'),
+        (0x221c0ff8, 'OEM_SPARE_1', '63:0'),
     ],
-    '0xa01b': [  # kaanapali / SM8850
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', None),
-            ('ROM_PK_HASH_IDX', '39:36', '0x0'),
-        ]),
-        (0x221c0098, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '6', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '8', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '9', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '14', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '28', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '34', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '35', None),
-        ]),
-        (0x221c00a0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '28', '1'),
-        ]),
-        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '28', '1'),
-        ]),
-        (0x221c00b0, 'DEBUG_DISABLE', [
-            ('AOP_NIDEN_DISABLE', '5', '1'),
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '10', '1'),
-            ('QSEE_NIDEN_DISABLE', '11', '1'),
-            ('APPS_DBGEN_DISABLE', '12', '1'),
-            ('APPS_NIDEN_DISABLE', '13', '1'),
-            ('DAP_DBGEN_DISABLE', '14', '1'),
-            ('DAP_NIDEN_DISABLE', '15', '1'),
-            ('SOCCP_DBGEN_DISABLE', '16', '1'),
-            ('SOCCP_NIDEN_DISABLE', '17', '1'),
-            ('APPS_SCANDUMP_DISABLE', '20', '1'),
-            ('DDRSS_SCANDUMP_DISABLE', '21', '1'),
-            ('SMMU_SCANDUMP_DISABLE', '22', '1'),
-            ('DEBUGBUS_DISABLE', '25', '1'),
-            ('DCC_DISABLE', '26', '1'),
-            ('GPU_DBGEN_DISABLE', '29', '1'),
-            ('GPU_NIDEN_DISABLE', '30', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '35', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '36', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('PDP_NIDEN_DISABLE', '51', '1'),
-            ('EVA_DBGEN_DISABLE', '52', '1'),
-            ('EVA_NIDEN_DISABLE', '53', '1'),
-        ]),
-        (0x221c0158, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0160, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', '0x0'),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0168, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-        ]),
-        (0x221c0840, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0848, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0850, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0858, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0860, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0868, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0870, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0878, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c0880, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c0888, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c0890, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c0898, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c08a0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c1958, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1960, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1968, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1970, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c1978, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa003': [  # KAILUA / SM8550
+        (0x221c0080, 'MRC', '17 18 19 20 21 22 23 24'),
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36'),
+        (0x221c00e0, 'WRITE_PERMISSIONS', '5 7 8 9 10 12 16 24 25 31 32'),
+        (0x221c00e8, 'READ_PERMISSIONS', '25'),
+        (0x221c00f0, 'FUSE_REDUNDANCY_ENABLE', '24 25'),
+        (0x221c00f8, 'DEBUG_DISABLE',
+         '6 7 8 9 12 13 - - 32 33 34 35 - - 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 ' +
+         '55 56 57 59'),
+        (0x221c0110, 'OEM_CONFIG', '0 1 2 3 4 9:5 10 11 13 14 15 16 18:17 19 22 23 27 28 30:29'),
+        (0x221c0118, 'OEM_CONFIG', '+19 2:1 3 4 6 10 12 13 16 17 30 31 47:32 63:48'),
+        (0x221c0120, 'OEM_CONFIG', '+32 15:0 31:16 35:32'),
+        (0x221c0250, 'ANTI_ROLLBACK', 'PERIPH_CTRL@2'),
+        (0x221c0420, 'MRC_HASH', 'MRC_HASH@55:0;FEC_124@62:56'),
+        (0x221c0428, 'MRC_HASH', 'MRC_HASH@55:0;FEC_125@62:56'),
+        (0x221c0430, 'MRC_HASH', 'MRC_HASH@55:0;FEC_126@62:56'),
+        (0x221c0438, 'MRC_HASH', 'MRC_HASH@55:0;FEC_127@62:56'),
+        (0x221c0440, 'MRC_HASH', 'MRC_HASH@55:0;FEC_128@62:56'),
+        (0x221c0448, 'MRC_HASH', 'MRC_HASH@55:0;FEC_129@62:56'),
+        (0x221c0450, 'MRC_HASH', 'MRC_HASH@55:0;FEC_130@62:56'),
+        (0x221c0458, 'MRC_HASH', 'MRC_HASH@55:0;FEC_131@62:56'),
+        (0x221c0460, 'MRC_HASH', 'MRC_HASH@55:0;FEC_132@62:56'),
+        (0x221c0468, 'MRC_HASH', 'MRC_HASH@7:0;FEC_133@62:56'),
+        (0x221c0470, 'OEM_PRODUCT_SEED', '55:0 62:56'),
+        (0x221c0478, 'OEM_PRODUCT_SEED', '55:0 - 62:56'),
+        (0x221c0480, 'OEM_PRODUCT_SEED', '15:0 - - 62:56'),
+        (0x221c0fa0, 'OEM_SPARE_0', '63:0'),
+        (0x221c0fa8, 'OEM_SPARE_0', '63:0'),
+        (0x221c0fb0, 'OEM_SPARE_1', '63:0'),
+        (0x221c0fb8, 'OEM_SPARE_1', '63:0'),
     ],
-    '0xa022': [  # molokai / SM8845
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', None),
-        ]),
-        (0x221c0098, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '6', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '8', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '9', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '14', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '28', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '34', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '35', None),
-        ]),
-        (0x221c00a0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '28', '1'),
-        ]),
-        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '27', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '28', '1'),
-        ]),
-        (0x221c00b0, 'DEBUG_DISABLE', [
-            ('AOP_NIDEN_DISABLE', '5', '1'),
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '10', '1'),
-            ('QSEE_NIDEN_DISABLE', '11', '1'),
-            ('APPS_DBGEN_DISABLE', '12', '1'),
-            ('APPS_NIDEN_DISABLE', '13', '1'),
-            ('DAP_DBGEN_DISABLE', '14', '1'),
-            ('DAP_NIDEN_DISABLE', '15', '1'),
-            ('SOCCP_DBGEN_DISABLE', '16', '1'),
-            ('SOCCP_NIDEN_DISABLE', '17', '1'),
-            ('APPS_SCANDUMP_DISABLE', '20', '1'),
-            ('DDRSS_SCANDUMP_DISABLE', '21', '1'),
-            ('SMMU_SCANDUMP_DISABLE', '22', '1'),
-            ('DEBUGBUS_DISABLE', '25', '1'),
-            ('DCC_DISABLE', '26', '1'),
-            ('GPU_DBGEN_DISABLE', '29', '1'),
-            ('GPU_NIDEN_DISABLE', '30', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '35', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '36', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('PDP_NIDEN_DISABLE', '51', '1'),
-            ('EVA_DBGEN_DISABLE', '52', '1'),
-            ('EVA_NIDEN_DISABLE', '53', '1'),
-            ('WPSS_DBGEN_DISABLE', '54', '0'),
-            ('WPSS_NIDEN_DISABLE', '55', '0'),
-        ]),
-        (0x221c0158, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0160, 'OEM_CONFIG', [
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0168, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-        ]),
-        (0x221c0840, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0848, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0850, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0858, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0860, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0868, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0870, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0878, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c0880, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c0888, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c0890, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c0898, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c08a0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c1958, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1960, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1968, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1970, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c1978, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa004': [  # FILLMORE / SM7450
+        (0x221c01a0, 'MRC', '17 18 19 20 21 22 23 24'),
+        (0x221c01b0, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36'),
+        (0x221c0200, 'WRITE_PERMISSIONS', '6 8 9 10 11 13 17 25 26 31 32 33 34'),
+        (0x221c0210, 'FUSE_REDUNDANCY_ENABLE', '25 26'),
+        (0x221c0208, 'READ_PERMISSIONS', '26'),
+        (0x221c0218, 'DEBUG_DISABLE',
+         '6 7 8 9 12 13 14 15 32 33 34 35 - - 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 ' +
+         '54 55 56 57 59 21 22'),
+        (0x221c0230, 'OEM_CONFIG', '0 1 2 3 4 9:5 10 11 13 14 15 16 18:17 19 22 23 - 28 30:29'),
+        (0x221c0238, 'OEM_CONFIG', '+21 4 - - 12 13 - - 30 31 47:32 63:48 - - - 14 15'),
+        (0x221c0240, 'OEM_CONFIG', '+32 15:0 31:16 35:32'),
+        (0x221c0500, 'MRC_HASH', 'MRC_HASH@55:0;FEC_124@62:56'),
+        (0x221c0508, 'MRC_HASH', 'MRC_HASH@55:0;FEC_125@62:56'),
+        (0x221c0510, 'MRC_HASH', 'MRC_HASH@55:0;FEC_126@62:56'),
+        (0x221c0518, 'MRC_HASH', 'MRC_HASH@55:0;FEC_127@62:56'),
+        (0x221c0520, 'MRC_HASH', 'MRC_HASH@55:0;FEC_128@62:56'),
+        (0x221c0528, 'MRC_HASH', 'MRC_HASH@55:0;FEC_129@62:56'),
+        (0x221c0530, 'MRC_HASH', 'MRC_HASH@55:0;FEC_130@62:56'),
+        (0x221c0538, 'MRC_HASH', 'MRC_HASH@55:0;FEC_131@62:56'),
+        (0x221c0540, 'MRC_HASH', 'MRC_HASH@55:0;FEC_132@62:56'),
+        (0x221c0548, 'MRC_HASH', 'MRC_HASH@7:0;FEC_133@62:56'),
+        (0x221c0550, 'OEM_PRODUCT_SEED', '55:0 62:56'),
+        (0x221c0558, 'OEM_PRODUCT_SEED', '55:0 - 62:56'),
+        (0x221c0560, 'OEM_PRODUCT_SEED', '15:0 - - 62:56'),
+        (0x221c0fe0, 'OEM_SPARE_0', '63:0'),
+        (0x221c0fe8, 'OEM_SPARE_0', '63:0'),
+        (0x221c0ff0, 'OEM_SPARE_1', '63:0'),
+        (0x221c0ff8, 'OEM_SPARE_1', '63:0'),
+        (0x221c1000, 'OEM_SPARE_2', '63:0'),
+        (0x221c1008, 'OEM_SPARE_2', '63:0'),
+        (0x221c1010, 'OEM_SPARE_3', '63:0'),
+        (0x221c1018, 'OEM_SPARE_3', '63:0'),
     ],
-    '0xa003': [  # kailua / SM8550
-        (0x221c0080, 'MRC', [
-            ('OEM_ROOT_CERT_ACTIVATION_LIST_0', '17', None),
-            ('OEM_ROOT_CERT_ACTIVATION_LIST_1', '18', None),
-            ('OEM_ROOT_CERT_ACTIVATION_LIST_2', '19', None),
-            ('OEM_ROOT_CERT_ACTIVATION_LIST_3', '20', None),
-            ('OEM_ROOT_CERT_REVOCATION_LIST_0', '21', None),
-            ('OEM_ROOT_CERT_REVOCATION_LIST_1', '22', None),
-            ('OEM_ROOT_CERT_REVOCATION_LIST_2', '23', None),
-            ('OEM_ROOT_CERT_REVOCATION_LIST_3', '24', None),
-        ]),
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', None),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', None),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', None),
-            ('ACTIVATE_SECURITY_POLICY', '11', None),
-            ('OEM_DEVICE_LCS', '17:16', None),
-            ('AUTH_EN', '33', None),
-            ('PK_HASH_IN_FUSE', '34', None),
-            ('USE_SERIAL_NUM', '35', None),
-            ('ROM_PK_HASH_IDX', '39:36', None),
-        ]),
-        (0x221c00e0, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', None),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '7', None),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '8', None),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '9', None),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '10', None),
-            ('OEM_CONFIG_WRITE_DISABLE', '12', None),
-            ('ANTI_ROLLBACK_WRITE_DISABLE', '16', None),
-            ('MRC_HASH_WRITE_DISABLE', '24', None),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '25', None),
-            ('OEM_SPARE_0_WRITE_DISABLE', '31', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '32', None),
-        ]),
-        (0x221c00e8, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '25', None),
-        ]),
-        (0x221c00f0, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '24', None),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '25', None),
-        ]),
-        (0x221c00f8, 'DEBUG_DISABLE', [
-            ('SHRM_DBGEN_DISABLE', '6', None),
-            ('SHRM_NIDEN_DISABLE', '7', None),
-            ('CPUCP_DBGEN_DISABLE', '8', None),
-            ('CPUCP_NIDEN_DISABLE', '9', None),
-            ('QSEE_DBGEN_DISABLE', '12', None),
-            ('QSEE_NIDEN_DISABLE', '13', None),
-            ('APPS_DBGEN_DISABLE', '32', None),
-            ('APPS_NIDEN_DISABLE', '33', None),
-            ('MSS_SCALAR_DBGEN_DISABLE', '34', None),
-            ('MSS_SCALAR_NIDEN_DISABLE', '35', None),
-            ('TITAN_DBGEN_DISABLE', '38', None),
-            ('TITAN_NIDEN_DISABLE', '39', None),
-            ('LPASS_DBGEN_DISABLE', '40', None),
-            ('LPASS_NIDEN_DISABLE', '41', None),
-            ('TURING_DBGEN_DISABLE', '42', None),
-            ('TURING_NIDEN_DISABLE', '43', None),
-            ('IRIS_DBGEN_DISABLE', '44', None),
-            ('IRIS_NIDEN_DISABLE', '45', None),
-            ('MDSS_DBGEN_DISABLE', '46', None),
-            ('MDSS_NIDEN_DISABLE', '47', None),
-            ('DDRSS_DBGEN_DISABLE', '48', None),
-            ('DDRSS_NIDEN_DISABLE', '49', None),
-            ('GPU_DBGEN_DISABLE', '50', None),
-            ('GPU_NIDEN_DISABLE', '51', None),
-            ('DAP_DBGEN_DISABLE', '52', None),
-            ('DAP_NIDEN_DISABLE', '53', None),
-            ('APPS_SCANDUMP_DISABLE', '54', None),
-            ('DDRSS_SCANDUMP_DISABLE', '55', None),
-            ('DEBUGBUS_DISABLE', '56', None),
-            ('DCC_DISABLE', '57', None),
-            ('SMMU_SCANDUMP_DISABLE', '59', None),
-        ]),
-        (0x221c0110, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('PBL_QSPI_BOOT_EDL_ENABLED', '10', None),
-            ('SPI_CLK_BOOT_FREQ', '11', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', None),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0118, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', None),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('SPARE_REG0_SECURE', '12', None),
-            ('SPARE_REG1_SECURE', '13', None),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('EKU_ENFORCEMENT_EN', '30', None),
-            ('DISABLE_RSA', '31', None),
-            ('OEM_HW_ID', '47:32', None),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0120, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', None),
-        ]),
-        (0x221c0250, 'ANTI_ROLLBACK', [
-            ('PERIPH_CTRL', '2', None),
-        ]),
-        (0x221c0420, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_124', '62:56', None),
-        ]),
-        (0x221c0428, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_125', '62:56', None),
-        ]),
-        (0x221c0430, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_126', '62:56', None),
-        ]),
-        (0x221c0438, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_127', '62:56', None),
-        ]),
-        (0x221c0440, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_128', '62:56', None),
-        ]),
-        (0x221c0448, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_129', '62:56', None),
-        ]),
-        (0x221c0450, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_130', '62:56', None),
-        ]),
-        (0x221c0458, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_131', '62:56', None),
-        ]),
-        (0x221c0460, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_132', '62:56', None),
-        ]),
-        (0x221c0468, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_133', '62:56', None),
-        ]),
-        (0x221c0470, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', None),
-            ('FEC_128', '62:56', None),
-        ]),
-        (0x221c0478, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', None),
-            ('FEC_129', '62:56', None),
-        ]),
-        (0x221c0480, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', None),
-            ('FEC_130', '62:56', None),
-        ]),
-        (0x221c0fa0, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c0fa8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c0fb0, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c0fb8, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa005': [  # NETRANI / SM6450
+        (0x221c0080, 'MRC', '17 18 19 20 21 22 23 24'),
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36'),
+        (0x221c00d8, 'WRITE_PERMISSIONS', '5 7 8 9 10 12 16 24 25 30 31 32 33'),
+        (0x221c00e0, 'READ_PERMISSIONS', '25'),
+        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', '24 25'),
+        (0x221c00f0, 'DEBUG_DISABLE',
+         '6 7 8 9 12 13 14 15 32 33 34 35 - - 38 39 40 41 42 43 44 - - - 48 49 50 51 52 53 54 ' +
+         '55 56 57 59 21 22 25 26'),
+        (0x221c0108, 'OEM_CONFIG', '0 1 2 3 4 9:5 10 11 13 14 15 16 18:17 19 22 23 - 28 30:29'),
+        (0x221c0110, 'OEM_CONFIG', '+21 4 - - 12 13 - - 30 31 47:32 63:48 - - - 14 15'),
+        (0x221c0118, 'OEM_CONFIG', '+32 15:0 31:16 35:32'),
+        (0x221c0320, 'MRC_HASH', 'MRC_HASH@55:0;FEC_124@62:56'),
+        (0x221c0328, 'MRC_HASH', 'MRC_HASH@55:0;FEC_125@62:56'),
+        (0x221c0330, 'MRC_HASH', 'MRC_HASH@55:0;FEC_126@62:56'),
+        (0x221c0338, 'MRC_HASH', 'MRC_HASH@55:0;FEC_127@62:56'),
+        (0x221c0340, 'MRC_HASH', 'MRC_HASH@55:0;FEC_128@62:56'),
+        (0x221c0348, 'MRC_HASH', 'MRC_HASH@55:0;FEC_129@62:56'),
+        (0x221c0350, 'MRC_HASH', 'MRC_HASH@55:0;FEC_130@62:56'),
+        (0x221c0358, 'MRC_HASH', 'MRC_HASH@55:0;FEC_131@62:56'),
+        (0x221c0360, 'MRC_HASH', 'MRC_HASH@55:0;FEC_132@62:56'),
+        (0x221c0368, 'MRC_HASH', 'MRC_HASH@7:0;FEC_133@62:56'),
+        (0x221c0370, 'OEM_PRODUCT_SEED', '55:0 62:56'),
+        (0x221c0378, 'OEM_PRODUCT_SEED', '55:0 - 62:56'),
+        (0x221c0380, 'OEM_PRODUCT_SEED', '15:0 - - 62:56'),
+        (0x221c0ca0, 'OEM_SPARE_0', '63:0'),
+        (0x221c0ca8, 'OEM_SPARE_0', '63:0'),
+        (0x221c0cb0, 'OEM_SPARE_1', '63:0'),
+        (0x221c0cb8, 'OEM_SPARE_1', '63:0'),
+        (0x221c0cc0, 'OEM_SPARE_2', '63:0'),
+        (0x221c0cc8, 'OEM_SPARE_2', '63:0'),
+        (0x221c0cd0, 'OEM_SPARE_3', '63:0'),
+        (0x221c0cd8, 'OEM_SPARE_3', '63:0'),
     ],
-    '0xa00c': [  # lanai / SM8650
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', None),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', None),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', None),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', None),
-            ('ACTIVATE_SECURITY_POLICY', '11', None),
-            ('OEM_DEVICE_LCS', '17:16', None),
-            ('AUTH_EN', '33', None),
-            ('PK_HASH_IN_FUSE', '34', None),
-            ('USE_SERIAL_NUM', '35', None),
-            ('ROM_PK_HASH_IDX', '39:36', None),
-        ]),
-        (0x221c00d8, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', None),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '7', None),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '8', None),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '9', None),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '10', None),
-            ('OEM_CONFIG_WRITE_DISABLE', '12', None),
-            ('MRC_HASH_WRITE_DISABLE', '27', None),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '28', None),
-            ('OEM_SPARE_0_WRITE_DISABLE', '34', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '35', None),
-        ]),
-        (0x221c00e0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '28', None),
-        ]),
-        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '27', None),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '28', None),
-        ]),
-        (0x221c00f0, 'DEBUG_DISABLE', [
-            ('SHRM_DBGEN_DISABLE', '6', None),
-            ('CPUCP_DBGEN_DISABLE', '8', None),
-            ('CPUCP_NIDEN_DISABLE', '9', None),
-            ('QSEE_DBGEN_DISABLE', '12', None),
-            ('QSEE_NIDEN_DISABLE', '13', None),
-            ('APPS_DBGEN_DISABLE', '32', None),
-            ('APPS_NIDEN_DISABLE', '33', None),
-            ('MSS_SCALAR_DBGEN_DISABLE', '34', None),
-            ('MSS_SCALAR_NIDEN_DISABLE', '35', None),
-            ('TITAN_DBGEN_DISABLE', '38', None),
-            ('TITAN_NIDEN_DISABLE', '39', None),
-            ('LPASS_DBGEN_DISABLE', '40', None),
-            ('LPASS_NIDEN_DISABLE', '41', None),
-            ('TURING_DBGEN_DISABLE', '42', None),
-            ('TURING_NIDEN_DISABLE', '43', None),
-            ('IRIS_DBGEN_DISABLE', '44', None),
-            ('IRIS_NIDEN_DISABLE', '45', None),
-            ('MDSS_DBGEN_DISABLE', '46', None),
-            ('MDSS_NIDEN_DISABLE', '47', None),
-            ('DDRSS_DBGEN_DISABLE', '48', None),
-            ('DDRSS_NIDEN_DISABLE', '49', None),
-            ('GPU_DBGEN_DISABLE', '50', None),
-            ('GPU_NIDEN_DISABLE', '51', None),
-            ('DAP_DBGEN_DISABLE', '52', None),
-            ('DAP_NIDEN_DISABLE', '53', None),
-            ('APPS_SCANDUMP_DISABLE', '54', None),
-            ('DDRSS_SCANDUMP_DISABLE', '55', None),
-            ('DEBUGBUS_DISABLE', '56', None),
-            ('DCC_DISABLE', '57', None),
-            ('SMMU_SCANDUMP_DISABLE', '59', None),
-        ]),
-        (0x221c0108, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', None),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0110, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', None),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('EKU_ENFORCEMENT_EN', '30', None),
-            ('OEM_HW_ID', '47:32', None),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0118, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', None),
-            ('PERIPH_CTRL', '40', None),
-        ]),
-        (0x221c0660, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0668, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0670, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0678, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0680, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0688, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0690, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0698, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c06a0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c06a8, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c06b0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', None),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c06b8, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', None),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c06c0, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', None),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c1340, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1348, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1350, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c1358, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa00c': [  # LANAI / SM8650
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36 2'),
+        (0x221c00d8, 'WRITE_PERMISSIONS', '5 7 8 9 10 12 - 27 28 34 35'),
+        (0x221c00e0, 'READ_PERMISSIONS', '28'),
+        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', '27 28'),
+        (0x221c00f0, 'DEBUG_DISABLE',
+         '6 - 8 9 12 13 - - 32 33 34 35 - - 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 ' +
+         '55 56 57 59'),
+        (0x221c0108, 'OEM_CONFIG', '0 1 2 3 4 9:5 - 11:10 13 14 15 16 18:17 19 22 23 27 28 30:29'),
+        (0x221c0110, 'OEM_CONFIG', '+19 2:1 3 4 6 10 - - 16 17 30 - 47:32 63:48'),
+        (0x221c0118, 'OEM_CONFIG', '+32 15:0 31:16 35:32 - - 40'),
+        (0x221c0660, 'MRC_HASH', 'MRC_HASH@55:0;FEC_204@62:56'),
+        (0x221c0668, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c0670, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c0678, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c0680, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c0688, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c0690, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c0698, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c06a0, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c06a8, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c06b0, 'OEM_PRODUCT_SEED', '55:0 - - - 62:56'),
+        (0x221c06b8, 'OEM_PRODUCT_SEED', '55:0 - - - - 62:56'),
+        (0x221c06c0, 'OEM_PRODUCT_SEED', '15:0 - - - - - 62:56'),
+        (0x221c1340, 'OEM_SPARE_0', '63:0'),
+        (0x221c1348, 'OEM_SPARE_0', '63:0'),
+        (0x221c1350, 'OEM_SPARE_1', '63:0'),
+        (0x221c1358, 'OEM_SPARE_1', '63:0'),
     ],
-    '0xa012': [  # pakala / SM8750
-        (0x221c0090, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', None),
-            ('ROM_PK_HASH_IDX', '39:36', '0x0'),
-        ]),
-        (0x221c0098, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '6', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '8', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '9', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '14', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '26', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '27', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '33', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '34', None),
-        ]),
-        (0x221c00a0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '27', '1'),
-        ]),
-        (0x221c0150, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('ROOT_CERT_TOTAL_NUM', '18:17', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-        ]),
-        (0x221c0158, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', '0x0'),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0160, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-        ]),
-        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '26', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '27', '1'),
-        ]),
-        (0x221c00b0, 'DEBUG_DISABLE', [
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '12', '1'),
-            ('QSEE_NIDEN_DISABLE', '13', '1'),
-            ('SOCCP_DBGEN_DISABLE', '21', '1'),
-            ('SOCCP_NIDEN_DISABLE', '22', '1'),
-            ('APPS_DBGEN_DISABLE', '32', '1'),
-            ('APPS_NIDEN_DISABLE', '33', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '34', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '35', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('GPU_DBGEN_DISABLE', '50', '1'),
-            ('GPU_NIDEN_DISABLE', '51', '1'),
-            ('DAP_DBGEN_DISABLE', '52', '1'),
-            ('DAP_NIDEN_DISABLE', '53', '1'),
-            ('APPS_SCANDUMP_DISABLE', '54', '1'),
-            ('DDRSS_SCANDUMP_DISABLE', '55', '1'),
-            ('DEBUGBUS_DISABLE', '56', '1'),
-            ('DCC_DISABLE', '57', '1'),
-            ('SMMU_SCANDUMP_DISABLE', '59', '1'),
-        ]),
-        (0x221c07b0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c07b8, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c07c0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c07c8, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c07d0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c07d8, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c07e0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c07e8, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c07f0, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c07f8, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c0800, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c0808, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c0810, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c17e8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c17f0, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c17f8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c1800, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c1808, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa010': [  # CLARENCE / SM4450
+        (0x221c0080, 'MRC', '17 18 19 20 21 22 23 24'),
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0 1 4 5 11 17:16 33 34 35 39:36'),
+        (0x221c00d8, 'WRITE_PERMISSIONS', '5 7 8 9 10 12 16 24 25 30 31 32 33'),
+        (0x221c00e0, 'READ_PERMISSIONS', '25'),
+        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', '24 25'),
+        (0x221c00f0, 'DEBUG_DISABLE',
+         '6 - 8 9 12 13 14 15 32 33 34 35 - - 38 39 40 41 - - 44 - - - 48 49 50 51 52 53 54 55 ' +
+         '56 57 59 21 22 25 26 27'),
+        (0x221c0108, 'OEM_CONFIG', '0 1 2 3 4 9:5 10 11 13 14 15 16 18:17 19 22 23 - 28 30:29'),
+        (0x221c0110, 'OEM_CONFIG', '+21 4 - - 12 13 - - 30 31 47:32 63:48 - - - 14 15'),
+        (0x221c0118, 'OEM_CONFIG', '+32 15:0 31:16 35:32'),
+        (0x221c0320, 'MRC_HASH', 'MRC_HASH@55:0;FEC_124@62:56'),
+        (0x221c0328, 'MRC_HASH', 'MRC_HASH@55:0;FEC_125@62:56'),
+        (0x221c0330, 'MRC_HASH', 'MRC_HASH@55:0;FEC_126@62:56'),
+        (0x221c0338, 'MRC_HASH', 'MRC_HASH@55:0;FEC_127@62:56'),
+        (0x221c0340, 'MRC_HASH', 'MRC_HASH@55:0;FEC_128@62:56'),
+        (0x221c0348, 'MRC_HASH', 'MRC_HASH@55:0;FEC_129@62:56'),
+        (0x221c0350, 'MRC_HASH', 'MRC_HASH@55:0;FEC_130@62:56'),
+        (0x221c0358, 'MRC_HASH', 'MRC_HASH@55:0;FEC_131@62:56'),
+        (0x221c0360, 'MRC_HASH', 'MRC_HASH@55:0;FEC_132@62:56'),
+        (0x221c0368, 'MRC_HASH', 'MRC_HASH@7:0;FEC_133@62:56'),
+        (0x221c0370, 'OEM_PRODUCT_SEED', '55:0 62:56'),
+        (0x221c0378, 'OEM_PRODUCT_SEED', '55:0 - 62:56'),
+        (0x221c0380, 'OEM_PRODUCT_SEED', '15:0 - - 62:56'),
+        (0x221c0ca0, 'OEM_SPARE_0', '63:0'),
+        (0x221c0ca8, 'OEM_SPARE_0', '63:0'),
+        (0x221c0cb0, 'OEM_SPARE_1', '63:0'),
+        (0x221c0cb8, 'OEM_SPARE_1', '63:0'),
+        (0x221c0cc0, 'OEM_SPARE_2', '63:0'),
+        (0x221c0cc8, 'OEM_SPARE_2', '63:0'),
+        (0x221c0cd0, 'OEM_SPARE_3', '63:0'),
+        (0x221c0cd8, 'OEM_SPARE_3', '63:0'),
     ],
-    '0xa02a': [  # maili / SM8950
-        (0x221c00a0, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', '0'),
-        ]),
-        (0x221c00a8, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '6', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '8', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '9', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '14', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '28', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '29', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '35', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '36', None),
-        ]),
-        (0x221c00b0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '29', '1'),
-            ('OEM_SPARE_0_READ_DISABLE', '35', '0'),
-            ('OEM_SPARE_1_READ_DISABLE', '36', '0'),
-        ]),
-        (0x221c00b8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '28', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '29', '1'),
-        ]),
-        (0x221c00c0, 'DEBUG_DISABLE', [
-            ('AOP_NIDEN_DISABLE', '5', '1'),
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '10', '1'),
-            ('QSEE_NIDEN_DISABLE', '11', '1'),
-            ('APPS_DBGEN_DISABLE', '12', '1'),
-            ('APPS_NIDEN_DISABLE', '13', '1'),
-            ('DAP_DBGEN_DISABLE', '14', '1'),
-            ('DAP_NIDEN_DISABLE', '15', '1'),
-            ('SOCCP_DBGEN_DISABLE', '16', '1'),
-            ('SOCCP_NIDEN_DISABLE', '17', '1'),
-            ('APPS_SCANDUMP_DISABLE', '20', '1'),
-            ('MSTR_SCANDUMP_DISABLE', '21', '1'),
-            ('MSTR_MEMDUMP_DISABLE', '22', '1'),
-            ('DEBUGBUS_DISABLE', '25', '1'),
-            ('DCC_DISABLE', '26', '1'),
-            ('GPU_DBGEN_DISABLE', '29', '1'),
-            ('GPU_NIDEN_DISABLE', '30', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '35', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '36', '1'),
-            ('MSS_SCALAR_TRUSTED_DBGEN_DISABLE', '37', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('PDP_NIDEN_DISABLE', '51', '1'),
-            ('EVA_DBGEN_DISABLE', '52', '1'),
-            ('EVA_NIDEN_DISABLE', '53', '1'),
-            ('WPSS_DBGEN_DISABLE', '54', '1'),
-            ('WPSS_NIDEN_DISABLE', '55', '1'),
-        ]),
-        (0x221c0168, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-            ('NO_OPTIONAL_LOADING_IN_PBL', '31', None),
-        ]),
-        (0x221c0170, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', '0x0'),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('KEY_DEV_ENABLE', '11', None),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('DEBUG_UART_BAUDRATE', '20:18', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0178, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-            ('ROOT_CERT_TOTAL_NUM', '43:41', None),
-        ]),
-        (0x221c0800, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0808, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0810, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0818, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0820, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0828, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0830, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0838, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c0840, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c0848, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c0850, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c0858, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c0860, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c19c8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19d0, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19d8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19e0, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c19e8, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c19f0, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa012': [  # PAKALA / SM8750
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0=0 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35 39:36=0x0 2'),
+        (0x221c0098, 'WRITE_PERMISSIONS', '5=1 6=1 7=1 8=1 9=1 14=1 - 26=1 27=1 33 34'),
+        (0x221c00a0, 'READ_PERMISSIONS', '27=1'),
+        (0x221c0150, 'OEM_CONFIG', '0 1 2 3 4 9:5 - 11:10 13 14 15 16 18:17 19 22 23 27 28=0 30:29'),
+        (0x221c0158, 'OEM_CONFIG', '+19 2:1=0x0 3 4 6 10 - - 16 17 30=1 - 47:32=OEM_VALUE 63:48'),
+        (0x221c0160, 'OEM_CONFIG', '+32 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', '26=1 27=1'),
+        (0x221c00b0, 'DEBUG_DISABLE',
+         '+3 9=1 12=1 13=1 - - 32=1 33=1 34=1 35=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 45=1 ' +
+         '46=1 47=1 - 49=1 50=1 51=1 52=1 53=1 54=1 55=1 56=1 57=1 59=1 - - - - - 21=1 22=1'),
+        (0x221c07b0, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c07b8, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c07c0, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c07c8, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c07d0, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c07d8, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c07e0, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c07e8, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c07f0, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c07f8, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c0800, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c0808, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c0810, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c17e8, 'OEM_SPARE_0', '63:0'),
+        (0x221c17f0, 'OEM_SPARE_0', '63:0'),
+        (0x221c17f8, 'OEM_SPARE_0', '63:0'),
+        (0x221c1800, 'OEM_SPARE_1', '63:0'),
+        (0x221c1808, 'OEM_SPARE_1', '63:0'),
     ],
-    '0xa023': [  # hawi / SM8975
-        (0x221c00a0, 'OEM_SECURITY_POLICY', [
-            ('DISALLOW_SOC_DEBUG', '0', '0'),
-            ('ENFORCE_OEM_AUTHZ_ON_SOC_DEBUG', '1', '1'),
-            ('DISALLOW_TME_DEBUG', '2', None),
-            ('ENFORCE_OEM_AUTHZ_ON_FUSE_OVERRIDES', '4', '1'),
-            ('ENFORCE_OEM_AUTHZ_ON_ROM_PATCH', '5', '1'),
-            ('ACTIVATE_SECURITY_POLICY', '11', '1'),
-            ('OEM_DEVICE_LCS', '17:16', '0x3'),
-            ('AUTH_EN', '33', '1'),
-            ('PK_HASH_IN_FUSE', '34', '1'),
-            ('USE_SERIAL_NUM', '35', '0'),
-        ]),
-        (0x221c00a8, 'WRITE_PERMISSIONS', [
-            ('OEM_SECURITY_POLICY_WRITE_DISABLE', '5', '1'),
-            ('WRITE_PERMISSIONS_WRITE_DISABLE', '6', '1'),
-            ('READ_PERMISSIONS_WRITE_DISABLE', '7', '1'),
-            ('FUSE_REDUNDANCY_ENABLE_WRITE_DISABLE', '8', '1'),
-            ('DEBUG_DISABLE_WRITE_DISABLE', '9', '1'),
-            ('OEM_CONFIG_WRITE_DISABLE', '14', '1'),
-            ('MRC_HASH_WRITE_DISABLE', '28', '1'),
-            ('OEM_PRODUCT_SEED_WRITE_DISABLE', '29', '1'),
-            ('OEM_SPARE_0_WRITE_DISABLE', '35', None),
-            ('OEM_SPARE_1_WRITE_DISABLE', '36', None),
-        ]),
-        (0x221c00b0, 'READ_PERMISSIONS', [
-            ('OEM_PRODUCT_SEED_READ_DISABLE', '29', '1'),
-            ('OEM_SPARE_0_READ_DISABLE', '35', '0'),
-            ('OEM_SPARE_1_READ_DISABLE', '36', '0'),
-        ]),
-        (0x221c00b8, 'FUSE_REDUNDANCY_ENABLE', [
-            ('MRC_HASH_FEC_ENABLE', '28', '1'),
-            ('OEM_PRODUCT_SEED_FEC_ENABLE', '29', '1'),
-        ]),
-        (0x221c00c0, 'DEBUG_DISABLE', [
-            ('AOP_NIDEN_DISABLE', '5', '1'),
-            ('CPUCP_NIDEN_DISABLE', '9', '1'),
-            ('QSEE_DBGEN_DISABLE', '10', '1'),
-            ('QSEE_NIDEN_DISABLE', '11', '1'),
-            ('APPS_DBGEN_DISABLE', '12', '1'),
-            ('APPS_NIDEN_DISABLE', '13', '1'),
-            ('DAP_DBGEN_DISABLE', '14', '1'),
-            ('DAP_NIDEN_DISABLE', '15', '1'),
-            ('SOCCP_DBGEN_DISABLE', '16', '1'),
-            ('SOCCP_NIDEN_DISABLE', '17', '1'),
-            ('APPS_SCANDUMP_DISABLE', '20', '1'),
-            ('MSTR_SCANDUMP_DISABLE', '21', '1'),
-            ('MSTR_MEMDUMP_DISABLE', '22', '1'),
-            ('DEBUGBUS_DISABLE', '25', '1'),
-            ('DCC_DISABLE', '26', '1'),
-            ('GPU_DBGEN_DISABLE', '29', '1'),
-            ('GPU_NIDEN_DISABLE', '30', '1'),
-            ('MSS_SCALAR_DBGEN_DISABLE', '35', '1'),
-            ('MSS_SCALAR_NIDEN_DISABLE', '36', '1'),
-            ('MSS_SCALAR_TRUSTED_DBGEN_DISABLE', '37', '1'),
-            ('TITAN_DBGEN_DISABLE', '38', '1'),
-            ('TITAN_NIDEN_DISABLE', '39', '1'),
-            ('LPASS_DBGEN_DISABLE', '40', '1'),
-            ('LPASS_NIDEN_DISABLE', '41', '1'),
-            ('TURING_DBGEN_DISABLE', '42', '1'),
-            ('TURING_NIDEN_DISABLE', '43', '1'),
-            ('IRIS_DBGEN_DISABLE', '44', '1'),
-            ('IRIS_NIDEN_DISABLE', '45', '1'),
-            ('MDSS_DBGEN_DISABLE', '46', '1'),
-            ('MDSS_NIDEN_DISABLE', '47', '1'),
-            ('DDRSS_NIDEN_DISABLE', '49', '1'),
-            ('PDP_NIDEN_DISABLE', '51', '1'),
-            ('EVA_DBGEN_DISABLE', '52', '1'),
-            ('EVA_NIDEN_DISABLE', '53', '1'),
-        ]),
-        (0x221c0168, 'OEM_CONFIG', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FORCE_USB_BOOT_GPIO_DISABLE', '3', None),
-            ('SDCC_ADMA_DISABLE', '4', None),
-            ('FAST_BOOT', '9:5', None),
-            ('SPI_CLK_BOOT_FREQ', '11:10', None),
-            ('PBL_FDL_TIMEOUT_RESET_FEATURE_ENABLE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('PBL_USB_TYPE_C_DISABLE', '16', None),
-            ('QSPI_DMA_DISABLE', '19', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('USB_PIPO_DISABLE', '23', None),
-            ('SP_DISABLE', '27', None),
-            ('DEBUG_POLICY_DISABLE', '28', '0'),
-            ('PBL_FDL_TIMEOUT_RESET_TO_VAL', '30:29', None),
-            ('NO_OPTIONAL_LOADING_IN_PBL', '31', None),
-        ]),
-        (0x221c0170, 'OEM_CONFIG', [
-            ('SPU_ENABLEMENT_OPTION', '2:1', '0x0'),
-            ('SP_FIPS_ENABLE', '3', None),
-            ('TZ_SW_CRYPTO_FIPS_ENABLE', '4', None),
-            ('SP_FIPS_OVERRIDE', '6', None),
-            ('SPU_IAR_ENABLED', '10', None),
-            ('KEY_DEV_ENABLE', '11', '0'),
-            ('SP_ARI_TEST_MODE_FEATURE_ENABLE', '16', None),
-            ('SP_ARI_SUSPENSION_FEATURE_ENABLE', '17', None),
-            ('DEBUG_UART_BAUDRATE', '20:18', None),
-            ('EKU_ENFORCEMENT_EN', '30', '1'),
-            ('OEM_HW_ID', '47:32', 'OEM_VALUE'),
-            ('OEM_PRODUCT_ID', '63:48', None),
-        ]),
-        (0x221c0178, 'OEM_CONFIG', [
-            ('PERIPH_PID', '15:0', None),
-            ('PERIPH_VID', '31:16', None),
-            ('ANTI_ROLLBACK_FEATURE_EN', '35:32', '0xf'),
-            ('PERIPH_CTRL', '40', None),
-            ('ROOT_CERT_TOTAL_NUM', '43:41', None),
-        ]),
-        (0x221c0800, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', 'OEM_VALUE'),
-            ('FEC_204', '62:56', None),
-        ]),
-        (0x221c0808, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_205', '62:56', None),
-        ]),
-        (0x221c0810, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_206', '62:56', None),
-        ]),
-        (0x221c0818, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_207', '62:56', None),
-        ]),
-        (0x221c0820, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_208', '62:56', None),
-        ]),
-        (0x221c0828, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_209', '62:56', None),
-        ]),
-        (0x221c0830, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_210', '62:56', None),
-        ]),
-        (0x221c0838, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_211', '62:56', None),
-        ]),
-        (0x221c0840, 'MRC_HASH', [
-            ('MRC_HASH', '55:0', None),
-            ('FEC_212', '62:56', None),
-        ]),
-        (0x221c0848, 'MRC_HASH', [
-            ('MRC_HASH', '7:0', None),
-            ('FEC_213', '62:56', None),
-        ]),
-        (0x221c0850, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_214', '62:56', None),
-        ]),
-        (0x221c0858, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '55:0', 'OEM_VALUE'),
-            ('FEC_215', '62:56', None),
-        ]),
-        (0x221c0860, 'OEM_PRODUCT_SEED', [
-            ('OEM_PRODUCT_SEED', '15:0', 'OEM_VALUE'),
-            ('FEC_216', '62:56', None),
-        ]),
-        (0x221c19c8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19d0, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19d8, 'OEM_SPARE_0', [
-            ('OEM_SPARE_0', '63:0', None),
-        ]),
-        (0x221c19e0, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c19e8, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
-        (0x221c19f0, 'OEM_SPARE_1', [
-            ('OEM_SPARE_1', '63:0', None),
-        ]),
+    '0xa013': [  # PALAWAN / SM8635, SM7675
+        (0x221c0090, 'OEM_SECURITY_POLICY', '+1 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35 39:36=0x0 - 0=0 32=0'),
+        (0x221c00d8, 'WRITE_PERMISSIONS', '5=1 7=1 8=1 9=1 10=1 12=1 - 27=1 28=1 34 35'),
+        (0x221c00e0, 'READ_PERMISSIONS', '28=1'),
+        (0x221c00e8, 'FUSE_REDUNDANCY_ENABLE', '27=1 28=1'),
+        (0x221c00f0, 'DEBUG_DISABLE',
+         '6=1 - - 9=1 12=1 13=1 - - 32=1 33=1 34=1 35=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 ' +
+         '45=1 46=1 47=1 48=1 49=1 50=1 51=1 52=1 53=1 54=1 55=1 56=1 57=1 59=1 21=1 22=1'),
+        (0x221c0108, 'OEM_CONFIG', '0 1 2 3 4 9:5 - 11:10 13 14 15 16 18:17 19 22 23 - 28=0 30:29'),
+        (0x221c0110, 'OEM_CONFIG', '+21 4 - - - - - - 30=1 - 47:32=OEM_VALUE 63:48'),
+        (0x221c0118, 'OEM_CONFIG', '+32 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c0660, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c0668, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_205@62:56'),
+        (0x221c0670, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_206@62:56'),
+        (0x221c0678, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_207@62:56'),
+        (0x221c0680, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_208@62:56'),
+        (0x221c0688, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_209@62:56'),
+        (0x221c0690, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_210@62:56'),
+        (0x221c0698, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_211@62:56'),
+        (0x221c06a0, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_212@62:56'),
+        (0x221c06a8, 'MRC_HASH', 'MRC_HASH@7:0=OEM_VALUE;FEC_213@62:56'),
+        (0x221c06b0, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c06b8, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c06c0, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c1340, 'OEM_SPARE_0', '63:0'),
+        (0x221c1348, 'OEM_SPARE_0', '63:0'),
+        (0x221c1350, 'OEM_SPARE_1', '63:0'),
+        (0x221c1358, 'OEM_SPARE_1', '63:0'),
     ],
-    'msm8996': [  # msm8996 / Snapdragon 820/821 (old sec.dat)
-        (0x00070150, 'Read permissions', [
-            ('Read permissions read disable', '3', None),
-            ('Write permissions read disable', '4', None),
-            ('FEC enables read disable', '5', None),
-            ('Anti-rollback #1 read disable', '6', None),
-            ('Anti-rollback #2 read disable', '7', None),
-            ('Anti-rollback #3 read disable', '8', None),
-            ('Anti-rollback #4 read disable', '9', None),
-            ('OEM configuration read disable', '10', None),
-            ('Public key hash 0 read disable', '12', None),
-            ('OEM image encryption key read disable', '23', None),
-            ('OEM secure boot read disable', '24', None),
-            ('Secondary key derivation key read disable', '26', None),
-            ('Image encryption key 1 read disable', '29', None),
-            ('Public key hash 1 read disable', '30', None),
-            ('OEM Spare 31 read disable', '31', None),
-            ('OEM Spare 32 read disable', '32', None),
-            ('OEM Spare 33 read disable', '33', None),
-            ('OEM Spare 34 read disable', '34', None),
-            ('OEM Spare 35 read disable', '35', None),
-            ('OEM Spare 36 read disable', '36', None),
-            ('OEM Spare 37 read disable', '37', None),
-            ('OEM Spare 38 read disable', '38', None),
-            ('OEM Spare 39 read disable', '39', None),
-            ('OEM Spare 40 read disable', '40', None),
-            ('OEM Spare 41 read disable', '41', None),
-            ('OEM Spare 42 read disable', '42', None),
-            ('OEM Spare 43 read disable', '43', None),
-            ('OEM Spare 44 read disable', '44', None),
-        ]),
-        (0x00070158, 'Write permissions', [
-            ('Read permissions write disable', '3', None),
-            ('Write permissions write disable', '4', None),
-            ('FEC enables write disable', '5', None),
-            ('Anti-Rollback #1 write disable', '6', None),
-            ('Anti-Rollback #2 write disable', '7', None),
-            ('Anti-Rollback #3 write disable', '8', None),
-            ('Anti-Rollback #4 write disable', '9', None),
-            ('OEM configuration write disable', '10', None),
-            ('Public key hash 0 write disable', '12', None),
-            ('OEM image encryption key write disable', '23', None),
-            ('OEM secure boot write disable', '24', None),
-            ('Secondary key derivation key write disable', '26', None),
-            ('Image encryption key 1 write disable', '29', None),
-            ('Public key hash 1 write disable', '30', None),
-            ('OEM Spare 31 write disable', '31', None),
-            ('OEM Spare 32 write disable', '32', None),
-            ('OEM Spare 33 write disable', '33', None),
-            ('OEM Spare 34 write disable', '34', None),
-            ('OEM Spare 35 write disable', '35', None),
-            ('OEM Spare 36 write disable', '36', None),
-            ('OEM Spare 37 write disable', '37', None),
-            ('OEM Spare 38 write disable', '38', None),
-            ('OEM Spare 39 write disable', '39', None),
-            ('OEM Spare 40 write disable', '40', None),
-            ('OEM Spare 41 write disable', '41', None),
-            ('OEM Spare 42 write disable', '42', None),
-            ('OEM Spare 43 write disable', '43', None),
-            ('OEM Spare 44 write disable', '44', None),
-        ]),
-        (0x00070160, 'FEC enables', [
-            ('OEM image encryption key FEC enable', '23', None),
-            ('OEM secure boot FEC enable', '24', None),
-            ('Secondary key derivation key FEC enable', '26', None),
-            ('Image encryption key 1 FEC enable', '29', None),
-            ('Public key hash 1 FEC enable', '30', None),
-        ]),
-        (0x00070168, 'Anti–rollback', [
-            ('XBL0[0]', '0', None),
-            ('XBL0[1]', '1', None),
-            ('XBL0[2]', '2', None),
-            ('XBL0[3]', '3', None),
-            ('XBL0[4]', '4', None),
-            ('XBL0[5]', '5', None),
-            ('XBL0[6]', '6', None),
-            ('XBL0[7]', '7', None),
-            ('XBL0[8]', '8', None),
-            ('XBL0[9]', '9', None),
-            ('XBL0[10]', '10', None),
-            ('XBL0[11]', '11', None),
-            ('XBL0[12]', '12', None),
-            ('XBL0[13]', '13', None),
-            ('XBL0[14]', '14', None),
-            ('XBL0[15]', '15', None),
-            ('XBL0[16]', '16', None),
-            ('XBL0[17]', '17', None),
-            ('XBL0[18]', '18', None),
-            ('XBL0[19]', '19', None),
-            ('XBL0[20]', '20', None),
-            ('XBL0[21]', '21', None),
-            ('XBL0[22]', '22', None),
-            ('XBL0[23]', '23', None),
-            ('XBL0[24]', '24', None),
-            ('XBL0[25]', '25', None),
-            ('XBL0[26]', '26', None),
-            ('XBL0[27]', '27', None),
-            ('XBL0[28]', '28', None),
-            ('XBL0[29]', '29', None),
-            ('XBL0[30]', '30', None),
-            ('XBL0[31]', '31', None),
-            ('XBL1[0]', '32', None),
-            ('XBL1[1]', '33', None),
-            ('XBL1[2]', '34', None),
-            ('XBL1[3]', '35', None),
-            ('XBL1[4]', '36', None),
-            ('XBL1[5]', '37', None),
-            ('XBL1[6]', '38', None),
-            ('XBL1[7]', '39', None),
-            ('XBL1[8]', '40', None),
-            ('XBL1[9]', '41', None),
-            ('XBL1[10]', '42', None),
-            ('XBL1[11]', '43', None),
-            ('XBL1[12]', '44', None),
-            ('XBL1[13]', '45', None),
-            ('XBL1[14]', '46', None),
-            ('XBL1[15]', '47', None),
-            ('XBL1[16]', '48', None),
-            ('XBL1[17]', '49', None),
-            ('XBL1[18]', '50', None),
-            ('XBL1[19]', '51', None),
-            ('XBL1[20]', '52', None),
-            ('XBL1[21]', '53', None),
-            ('XBL1[22]', '54', None),
-            ('XBL1[23]', '55', None),
-            ('XBL1[24]', '56', None),
-            ('XBL1[25]', '57', None),
-            ('XBL1[26]', '58', None),
-            ('XBL1[27]', '59', None),
-            ('XBL1[28]', '60', None),
-            ('XBL1[29]', '61', None),
-            ('XBL1[30]', '62', None),
-            ('XBL1[31]', '63', None),
-        ]),
-        (0x00070170, 'Anti–rollback', [
-            ('PIL_SUBSYSTEM_31_0[0]', '0', None),
-            ('PIL_SUBSYSTEM_31_0[1]', '1', None),
-            ('PIL_SUBSYSTEM_31_0[2]', '2', None),
-            ('PIL_SUBSYSTEM_31_0[3]', '3', None),
-            ('PIL_SUBSYSTEM_31_0[4]', '4', None),
-            ('PIL_SUBSYSTEM_31_0[5]', '5', None),
-            ('PIL_SUBSYSTEM_31_0[6]', '6', None),
-            ('PIL_SUBSYSTEM_31_0[7]', '7', None),
-            ('PIL_SUBSYSTEM_31_0[8]', '8', None),
-            ('PIL_SUBSYSTEM_31_0[9]', '9', None),
-            ('PIL_SUBSYSTEM_31_0[10]', '10', None),
-            ('PIL_SUBSYSTEM_31_0[11]', '11', None),
-            ('PIL_SUBSYSTEM_31_0[12]', '12', None),
-            ('PIL_SUBSYSTEM_31_0[13]', '13', None),
-            ('PIL_SUBSYSTEM_31_0[14]', '14', None),
-            ('PIL_SUBSYSTEM_31_0[15]', '15', None),
-            ('PIL_SUBSYSTEM_31_0[16]', '16', None),
-            ('PIL_SUBSYSTEM_31_0[17]', '17', None),
-            ('PIL_SUBSYSTEM_31_0[18]', '18', None),
-            ('PIL_SUBSYSTEM_31_0[19]', '19', None),
-            ('PIL_SUBSYSTEM_31_0[20]', '20', None),
-            ('PIL_SUBSYSTEM_31_0[21]', '21', None),
-            ('PIL_SUBSYSTEM_31_0[22]', '22', None),
-            ('PIL_SUBSYSTEM_31_0[23]', '23', None),
-            ('PIL_SUBSYSTEM_31_0[24]', '24', None),
-            ('PIL_SUBSYSTEM_31_0[25]', '25', None),
-            ('PIL_SUBSYSTEM_31_0[26]', '26', None),
-            ('PIL_SUBSYSTEM_31_0[27]', '27', None),
-            ('PIL_SUBSYSTEM_31_0[28]', '28', None),
-            ('PIL_SUBSYSTEM_31_0[29]', '29', None),
-            ('PIL_SUBSYSTEM_31_0[30]', '30', None),
-            ('PIL_SUBSYSTEM_31_0[31]', '31', None),
-            ('TZ[0]', '32', None),
-            ('TZ[1]', '33', None),
-            ('TZ[2]', '34', None),
-            ('TZ[3]', '35', None),
-            ('TZ[4]', '36', None),
-            ('TZ[5]', '37', None),
-            ('TZ[6]', '38', None),
-            ('TZ[7]', '39', None),
-            ('TZ[8]', '40', None),
-            ('TZ[9]', '41', None),
-            ('TZ[10]', '42', None),
-            ('TZ[11]', '43', None),
-            ('TZ[12]', '44', None),
-            ('TZ[13]', '45', None),
-            ('TZ[14]', '46', None),
-            ('TZ[15]', '47', None),
-            ('TZ[16]', '48', None),
-            ('RPM[0]', '49', None),
-            ('RPM[1]', '50', None),
-            ('RPM[2]', '51', None),
-            ('RPM[3]', '52', None),
-            ('RPM[4]', '53', None),
-            ('RPM[5]', '54', None),
-            ('RPM[6]', '55', None),
-            ('RPM[7]', '56', None),
-        ]),
-        (0x00070178, 'Anti–rollback', [
-            ('SAFESWITCH[0]', '0', None),
-            ('SAFESWITCH[1]', '1', None),
-            ('SAFESWITCH[2]', '2', None),
-            ('SAFESWITCH[3]', '3', None),
-            ('SAFESWITCH[4]', '4', None),
-            ('SAFESWITCH[5]', '5', None),
-            ('SAFESWITCH[6]', '6', None),
-            ('SAFESWITCH[7]', '7', None),
-            ('PIL_SUBSYSTEM_47_32[32]', '8', None),
-            ('PIL_SUBSYSTEM_47_32[33]', '9', None),
-            ('PIL_SUBSYSTEM_47_32[34]', '10', None),
-            ('PIL_SUBSYSTEM_47_32[35]', '11', None),
-            ('PIL_SUBSYSTEM_47_32[36]', '12', None),
-            ('PIL_SUBSYSTEM_47_32[37]', '13', None),
-            ('PIL_SUBSYSTEM_47_32[38]', '14', None),
-            ('PIL_SUBSYSTEM_47_32[39]', '15', None),
-            ('PIL_SUBSYSTEM_47_32[40]', '16', None),
-            ('PIL_SUBSYSTEM_47_32[41]', '17', None),
-            ('PIL_SUBSYSTEM_47_32[42]', '18', None),
-            ('PIL_SUBSYSTEM_47_32[43]', '19', None),
-            ('PIL_SUBSYSTEM_47_32[44]', '20', None),
-            ('PIL_SUBSYSTEM_47_32[45]', '21', None),
-            ('PIL_SUBSYSTEM_47_32[46]', '22', None),
-            ('PIL_SUBSYSTEM_47_32[47]', '23', None),
-            ('RPMB_KEY_PROVISIONED', '24', None),
-            ('TQS_HASH_ACTIVE[0]', '25', None),
-            ('TQS_HASH_ACTIVE[1]', '26', None),
-            ('TQS_HASH_ACTIVE[2]', '27', None),
-            ('TQS_HASH_ACTIVE[3]', '28', None),
-            ('TQS_HASH_ACTIVE[4]', '29', None),
-            ('HYPERVISOR[0]', '32', None),
-            ('HYPERVISOR[1]', '33', None),
-            ('HYPERVISOR[2]', '34', None),
-            ('HYPERVISOR[3]', '35', None),
-            ('HYPERVISOR[4]', '36', None),
-            ('HYPERVISOR[5]', '37', None),
-            ('HYPERVISOR[6]', '38', None),
-            ('HYPERVISOR[7]', '39', None),
-            ('HYPERVISOR[8]', '40', None),
-            ('HYPERVISOR[9]', '41', None),
-            ('HYPERVISOR[10]', '42', None),
-            ('HYPERVISOR[11]', '43', None),
-            ('DEBUG_POLICY[0]', '44', None),
-            ('DEBUG_POLICY[1]', '45', None),
-            ('DEBUG_POLICY[2]', '46', None),
-            ('DEBUG_POLICY[3]', '47', None),
-            ('DEBUG_POLICY[4]', '48', None),
-            ('DEVICE_CFG[0]', '49', None),
-            ('DEVICE_CFG[1]', '50', None),
-            ('DEVICE_CFG[2]', '51', None),
-            ('DEVICE_CFG[3]', '52', None),
-            ('DEVICE_CFG[4]', '53', None),
-            ('DEVICE_CFG[5]', '54', None),
-            ('DEVICE_CFG[6]', '55', None),
-            ('DEVICE_CFG[7]', '56', None),
-            ('DEVICE_CFG[8]', '57', None),
-            ('DEVICE_CFG[9]', '58', None),
-            ('DEVICE_CFG[10]', '59', None),
-        ]),
-        (0x00070180, 'Anti–rollback', [
-            ('MBA[0]', '0', None),
-            ('MBA[1]', '1', None),
-            ('MBA[2]', '2', None),
-            ('MBA[3]', '3', None),
-            ('MBA[4]', '4', None),
-            ('MBA[5]', '5', None),
-            ('MBA[6]', '6', None),
-            ('MBA[7]', '7', None),
-            ('MBA[8]', '8', None),
-            ('MBA[9]', '9', None),
-            ('MBA[10]', '10', None),
-            ('MBA[11]', '11', None),
-            ('MBA[12]', '12', None),
-            ('MBA[13]', '13', None),
-            ('MBA[14]', '14', None),
-            ('MBA[15]', '15', None),
-            ('MSS[0]', '16', None),
-            ('MSS[1]', '17', None),
-            ('MSS[2]', '18', None),
-            ('MSS[3]', '19', None),
-            ('MSS[4]', '20', None),
-            ('MSS[5]', '21', None),
-            ('MSS[6]', '22', None),
-            ('MSS[7]', '23', None),
-            ('MSS[8]', '24', None),
-            ('MSS[9]', '25', None),
-            ('MSS[10]', '26', None),
-            ('MSS[11]', '27', None),
-            ('MSS[12]', '28', None),
-            ('MSS[13]', '29', None),
-            ('MSS[14]', '30', None),
-            ('MSS[15]', '31', None),
-        ]),
-        (0x00070188, 'OEM config', [
-            ('E_DLOAD_DISABLE', '0', None),
-            ('ENUM_TIMEOUT', '1', None),
-            ('FORCE_DLOAD_DISABLE', '2', None),
-            ('FAST_BOOT[0]', '5', None),
-            ('FAST_BOOT[1]', '6', None),
-            ('FAST_BOOT[2]', '7', None),
-            ('FAST_BOOT[3]', '8', None),
-            ('FAST_BOOT[4]', '9', None),
-            ('SW_FUSE_PROG_DISABLE', '12', None),
-            ('SPDM_SECURE_MODE', '13', None),
-            ('WDOG_EN', '14', None),
-            ('PBL_LOG_DISABLE', '15', None),
-            ('IMAGE_ENCRYPTION_ENABLE', '19', None),
-            ('DISABLE_ROT_TRANSFER', '20', None),
-            ('SW_ROT_USE_SERIAL_NUM', '21', None),
-            ('USB_SS_DISABLE', '22', None),
-            ('APPS_HASH_INTEGRITY_CHECK_DISABLE', '23', None),
-            ('MSS_HASH_INTEGRITY_CHECK_DISABLE', '24', None),
-            ('DEBUG_POLICY_DISABLE', '28', None),
-            ('ALL_DEBUG_DISABLE', '29', None),
-            ('SSC_Q6_ETM_DISABLE', '37', None),
-            ('RPM_DAPEN_DISABLE', '38', None),
-            ('DAP_DEVICEEN_DISABLE', '39', None),
-            ('APPS0_DBGEN_DISABLE', '40', None),
-            ('DAP_DBGEN_DISABLE', '42', None),
-            ('LPASS_DBGEN_DISABLE', '43', None),
-            ('WCSS_DBGEN_DISABLE', '44', None),
-            ('RPM_DBGEN_DISABLE', '45', None),
-            ('SSC_DBGEN_DISABLE', '47', None),
-            ('SSC_Q6_DBGEN_DISABLE', '48', None),
-            ('VENUS_0_DBGEN_DISABLE', '49', None),
-            ('A5x_ISDB_DBGEN_DISABLE', '50', None),
-            ('GSS_A5_DBGEN_DISABLE', '51', None),
-            ('MSS_DBGEN_DISABLE', '52', None),
-            ('APPS0_NIDEN_DISABLE', '53', None),
-            ('DAP_NIDEN_DISABLE', '55', None),
-            ('LPASS_NIDEN_DISABLE', '56', None),
-            ('WCSS_NIDEN_DISABLE', '57', None),
-            ('RPM_NIDEN_DISABLE', '58', None),
-            ('SSC_NIDEN_DISABLE', '60', None),
-            ('GSS_A5_NIDEN_DISABLE', '61', None),
-            ('MSS_NIDEN_DISABLE', '62', None),
-            ('APPS0_SPNIDEN_DISABLE', '63', None),
-        ]),
-        (0x00070190, 'OEM config', [
-            ('DAP_SPNIDEN_DISABLE', '1', None),
-            ('SSC_SPNIDEN_DISABLE', '3', None),
-            ('GSS_A5_SPNIDEN_DISABLE', '4', None),
-            ('APPS0_SPIDEN_DISABLE', '5', None),
-            ('DAP_SPIDEN_DISABLE', '7', None),
-            ('SSC_SPIDEN_DISABLE', '9', None),
-            ('GSS_A5_SPIDEN_DISABLE', '10', None),
-            ('SPARE_REG31_SECURE', '16', None),
-            ('SPARE_REG32_SECURE', '17', None),
-            ('SPARE_REG33_SECURE', '18', None),
-            ('SPARE_REG34_SECURE', '19', None),
-            ('SPARE_REG35_SECURE', '20', None),
-            ('SPARE_REG36_SECURE', '21', None),
-            ('SPARE_REG37_SECURE', '22', None),
-            ('SPARE_REG38_SECURE', '23', None),
-            ('SPARE_REG39_SECURE', '24', None),
-            ('SPARE_REG40_SECURE', '25', None),
-            ('SPARE_REG41_SECURE', '26', None),
-            ('SPARE_REG42_SECURE', '27', None),
-            ('SPARE_REG43_SECURE', '28', None),
-            ('SPARE_REG44_SECURE', '29', None),
-            ('OEM_HW_ID[0]', '32', None),
-            ('OEM_HW_ID[1]', '33', None),
-            ('OEM_HW_ID[2]', '34', None),
-            ('OEM_HW_ID[3]', '35', None),
-            ('OEM_HW_ID[4]', '36', None),
-            ('OEM_HW_ID[5]', '37', None),
-            ('OEM_HW_ID[6]', '38', None),
-            ('OEM_HW_ID[7]', '39', None),
-            ('OEM_HW_ID[8]', '40', None),
-            ('OEM_HW_ID[9]', '41', None),
-            ('OEM_HW_ID[10]', '42', None),
-            ('OEM_HW_ID[11]', '43', None),
-            ('OEM_HW_ID[12]', '44', None),
-            ('OEM_HW_ID[13]', '45', None),
-            ('OEM_HW_ID[14]', '46', None),
-            ('OEM_HW_ID[15]', '47', None),
-            ('OEM_PRODUCT_ID[0]', '48', None),
-            ('OEM_PRODUCT_ID[1]', '49', None),
-            ('OEM_PRODUCT_ID[2]', '50', None),
-            ('OEM_PRODUCT_ID[3]', '51', None),
-            ('OEM_PRODUCT_ID[4]', '52', None),
-            ('OEM_PRODUCT_ID[5]', '53', None),
-            ('OEM_PRODUCT_ID[6]', '54', None),
-            ('OEM_PRODUCT_ID[7]', '55', None),
-            ('OEM_PRODUCT_ID[8]', '56', None),
-            ('OEM_PRODUCT_ID[9]', '57', None),
-            ('OEM_PRODUCT_ID[10]', '58', None),
-            ('OEM_PRODUCT_ID[11]', '59', None),
-            ('OEM_PRODUCT_ID[12]', '60', None),
-            ('OEM_PRODUCT_ID[13]', '61', None),
-            ('OEM_PRODUCT_ID[14]', '62', None),
-            ('OEM_PRODUCT_ID[15]', '63', None),
-        ]),
-        (0x00070198, 'OEM config', [
-            ('PERIPH_PID[0]', '0', None),
-            ('PERIPH_PID[1]', '1', None),
-            ('PERIPH_PID[2]', '2', None),
-            ('PERIPH_PID[3]', '3', None),
-            ('PERIPH_PID[4]', '4', None),
-            ('PERIPH_PID[5]', '5', None),
-            ('PERIPH_PID[6]', '6', None),
-            ('PERIPH_PID[7]', '7', None),
-            ('PERIPH_PID[8]', '8', None),
-            ('PERIPH_PID[9]', '9', None),
-            ('PERIPH_PID[10]', '10', None),
-            ('PERIPH_PID[11]', '11', None),
-            ('PERIPH_PID[12]', '12', None),
-            ('PERIPH_PID[13]', '13', None),
-            ('PERIPH_PID[14]', '14', None),
-            ('PERIPH_PID[15]', '15', None),
-            ('PERIPH_VID[0]', '16', None),
-            ('PERIPH_VID[1]', '17', None),
-            ('PERIPH_VID[2]', '18', None),
-            ('PERIPH_VID[3]', '19', None),
-            ('PERIPH_VID[4]', '20', None),
-            ('PERIPH_VID[5]', '21', None),
-            ('PERIPH_VID[6]', '22', None),
-            ('PERIPH_VID[7]', '23', None),
-            ('PERIPH_VID[8]', '24', None),
-            ('PERIPH_VID[9]', '25', None),
-            ('PERIPH_VID[10]', '26', None),
-            ('PERIPH_VID[11]', '27', None),
-            ('PERIPH_VID[12]', '28', None),
-            ('PERIPH_VID[13]', '29', None),
-            ('PERIPH_VID[14]', '30', None),
-            ('PERIPH_VID[15]', '31', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[0]', '32', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[1]', '33', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[2]', '34', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[3]', '35', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[4]', '36', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[5]', '37', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[6]', '38', None),
-            ('ANTI_ROLLBACK_FEATURE_EN[7]', '39', None),
-        ]),
-        (0x00070378, 'OEM secure boot', [
-            ('OEM_SECURE_BOOT1_ROM_PK_HASH_IDX0', '0', None),
-            ('OEM_SECURE_BOOT1_ROM_PK_HASH_IDX1', '1', None),
-            ('OEM_SECURE_BOOT1_ROM_PK_HASH_IDX2', '2', None),
-            ('OEM_SECURE_BOOT1_ROM_PK_HASH_IDX3', '3', None),
-            ('OEM_SECURE_BOOT1_PK_HASH_IN_FUSE', '4', None),
-            ('OEM_SECURE_BOOT1_AUTH_EN', '5', None),
-            ('OEM_SECURE_BOOT1_USE_SERIAL_NUM', '6', None),
-            ('OEM_SECURE_BOOT2_ROM_PK_HASH_IDX0', '8', None),
-            ('OEM_SECURE_BOOT2_ROM_PK_HASH_IDX1', '9', None),
-            ('OEM_SECURE_BOOT2_ROM_PK_HASH_IDX2', '10', None),
-            ('OEM_SECURE_BOOT2_ROM_PK_HASH_IDX3', '11', None),
-            ('OEM_SECURE_BOOT2_PK_HASH_IN_FUSE', '12', None),
-            ('OEM_SECURE_BOOT2_AUTH_EN', '13', None),
-            ('OEM_SECURE_BOOT2_USE_SERIAL_NUM', '14', None),
-            ('OEM_SECURE_BOOT3_ROM_PK_HASH_IDX0', '16', None),
-            ('OEM_SECURE_BOOT3_ROM_PK_HASH_IDX1', '17', None),
-            ('OEM_SECURE_BOOT3_ROM_PK_HASH_IDX2', '18', None),
-            ('OEM_SECURE_BOOT3_ROM_PK_HASH_IDX3', '19', None),
-            ('OEM_SECURE_BOOT3_PK_HASH_IN_FUSE', '20', None),
-            ('OEM_SECURE_BOOT3_AUTH_EN', '21', None),
-            ('OEM_SECURE_BOOT3_USE_SERIAL_NUM', '22', None),
-            ('OEM_SECURE_BOOT4_ROM_PK_HASH_IDX0', '24', None),
-            ('OEM_SECURE_BOOT4_ROM_PK_HASH_IDX1', '25', None),
-            ('OEM_SECURE_BOOT4_ROM_PK_HASH_IDX2', '26', None),
-            ('OEM_SECURE_BOOT4_ROM_PK_HASH_IDX3', '27', None),
-            ('OEM_SECURE_BOOT4_PK_HASH_IN_FUSE', '28', None),
-            ('OEM_SECURE_BOOT4_AUTH_EN', '29', None),
-            ('OEM_SECURE_BOOT4_USE_SERIAL_NUM', '30', None),
-            ('OEM_SECURE_BOOT5_ROM_PK_HASH_IDX0', '32', None),
-            ('OEM_SECURE_BOOT5_ROM_PK_HASH_IDX1', '33', None),
-            ('OEM_SECURE_BOOT5_ROM_PK_HASH_IDX2', '34', None),
-            ('OEM_SECURE_BOOT5_ROM_PK_HASH_IDX3', '35', None),
-            ('OEM_SECURE_BOOT5_PK_HASH_IN_FUSE', '36', None),
-            ('OEM_SECURE_BOOT5_AUTH_EN', '37', None),
-            ('OEM_SECURE_BOOT5_USE_SERIAL_NUM', '38', None),
-            ('OEM_SECURE_BOOT6_ROM_PK_HASH_IDX0', '40', None),
-            ('OEM_SECURE_BOOT6_ROM_PK_HASH_IDX1', '41', None),
-            ('OEM_SECURE_BOOT6_ROM_PK_HASH_IDX2', '42', None),
-            ('OEM_SECURE_BOOT6_ROM_PK_HASH_IDX3', '43', None),
-            ('OEM_SECURE_BOOT6_PK_HASH_IN_FUSE', '44', None),
-            ('OEM_SECURE_BOOT6_AUTH_EN', '45', None),
-            ('OEM_SECURE_BOOT6_USE_SERIAL_NUM', '46', None),
-            ('OEM_SECURE_BOOT7_ROM_PK_HASH_IDX0', '48', None),
-            ('OEM_SECURE_BOOT7_ROM_PK_HASH_IDX1', '49', None),
-            ('OEM_SECURE_BOOT7_ROM_PK_HASH_IDX2', '50', None),
-            ('OEM_SECURE_BOOT7_ROM_PK_HASH_IDX3', '51', None),
-            ('OEM_SECURE_BOOT7_PK_HASH_IN_FUSE', '52', None),
-            ('OEM_SECURE_BOOT7_AUTH_EN', '53', None),
-            ('OEM_SECURE_BOOT7_USE_SERIAL_NUM', '54', None),
-            ('FEC bit', '56', None),
-            ('FEC bit', '57', None),
-            ('FEC bit', '58', None),
-            ('FEC bit', '59', None),
-            ('FEC bit', '60', None),
-            ('FEC bit', '61', None),
-            ('FEC bit', '62', None),
-            ('Reserved', '63', None),
-        ]),
-        (0x00070380, 'OEM secure boot', [
-            ('OEM_SECURE_BOOT8_ROM_PK_HASH_IDX0', '0', None),
-            ('OEM_SECURE_BOOT8_ROM_PK_HASH_IDX1', '1', None),
-            ('OEM_SECURE_BOOT8_ROM_PK_HASH_IDX2', '2', None),
-            ('OEM_SECURE_BOOT8_ROM_PK_HASH_IDX3', '3', None),
-            ('OEM_SECURE_BOOT8_PK_HASH_IN_FUSE', '4', None),
-            ('OEM_SECURE_BOOT8_AUTH_EN', '5', None),
-            ('OEM_SECURE_BOOT8_USE_SERIAL_NUM', '6', None),
-            ('OEM_SECURE_BOOT9_ROM_PK_HASH_IDX0', '8', None),
-            ('OEM_SECURE_BOOT9_ROM_PK_HASH_IDX1', '9', None),
-            ('OEM_SECURE_BOOT9_ROM_PK_HASH_IDX2', '10', None),
-            ('OEM_SECURE_BOOT9_ROM_PK_HASH_IDX3', '11', None),
-            ('OEM_SECURE_BOOT9_PK_HASH_IN_FUSE', '12', None),
-            ('OEM_SECURE_BOOT9_AUTH_EN', '13', None),
-            ('OEM_SECURE_BOOT9_USE_SERIAL_NUM', '14', None),
-            ('OEM_SECURE_BOOT10_ROM_PK_HASH_IDX0', '16', None),
-            ('OEM_SECURE_BOOT10_ROM_PK_HASH_IDX1', '17', None),
-            ('OEM_SECURE_BOOT10_ROM_PK_HASH_IDX2', '18', None),
-            ('OEM_SECURE_BOOT10_ROM_PK_HASH_IDX3', '19', None),
-            ('OEM_SECURE_BOOT10_PK_HASH_IN_FUSE', '20', None),
-            ('OEM_SECURE_BOOT10_AUTH_EN', '21', None),
-            ('OEM_SECURE_BOOT10_USE_SERIAL_NUM', '22', None),
-            ('OEM_SECURE_BOOT11_ROM_PK_HASH_IDX0', '24', None),
-            ('OEM_SECURE_BOOT11_ROM_PK_HASH_IDX1', '25', None),
-            ('OEM_SECURE_BOOT11_ROM_PK_HASH_IDX2', '26', None),
-            ('OEM_SECURE_BOOT11_ROM_PK_HASH_IDX3', '27', None),
-            ('OEM_SECURE_BOOT11_PK_HASH_IN_FUSE', '28', None),
-            ('OEM_SECURE_BOOT11_AUTH_EN', '29', None),
-            ('OEM_SECURE_BOOT11_USE_SERIAL_NUM', '30', None),
-            ('OEM_SECURE_BOOT12_ROM_PK_HASH_IDX0', '32', None),
-            ('OEM_SECURE_BOOT12_ROM_PK_HASH_IDX1', '33', None),
-            ('OEM_SECURE_BOOT12_ROM_PK_HASH_IDX2', '34', None),
-            ('OEM_SECURE_BOOT12_ROM_PK_HASH_IDX3', '35', None),
-            ('OEM_SECURE_BOOT12_PK_HASH_IN_FUSE', '36', None),
-            ('OEM_SECURE_BOOT12_AUTH_EN', '37', None),
-            ('OEM_SECURE_BOOT12_USE_SERIAL_NUM', '38', None),
-            ('OEM_SECURE_BOOT13_ROM_PK_HASH_IDX0', '40', None),
-            ('OEM_SECURE_BOOT13_ROM_PK_HASH_IDX1', '41', None),
-            ('OEM_SECURE_BOOT13_ROM_PK_HASH_IDX2', '42', None),
-            ('OEM_SECURE_BOOT13_ROM_PK_HASH_IDX3', '43', None),
-            ('OEM_SECURE_BOOT13_PK_HASH_IN_FUSE', '44', None),
-            ('OEM_SECURE_BOOT13_AUTH_EN', '45', None),
-            ('OEM_SECURE_BOOT13_USE_SERIAL_NUM', '46', None),
-            ('OEM_SECURE_BOOT14_ROM_PK_HASH_IDX0', '48', None),
-            ('OEM_SECURE_BOOT14_ROM_PK_HASH_IDX1', '49', None),
-            ('OEM_SECURE_BOOT14_ROM_PK_HASH_IDX2', '50', None),
-            ('OEM_SECURE_BOOT14_ROM_PK_HASH_IDX3', '51', None),
-            ('OEM_SECURE_BOOT14_PK_HASH_IN_FUSE', '52', None),
-            ('OEM_SECURE_BOOT14_AUTH_EN', '53', None),
-            ('OEM_SECURE_BOOT14_USE_SERIAL_NUM', '54', None),
-            ('FEC bit', '56', None),
-            ('FEC bit', '57', None),
-            ('FEC bit', '58', None),
-            ('FEC bit', '59', None),
-            ('FEC bit', '60', None),
-            ('FEC bit', '61', None),
-            ('FEC bit', '62', None),
-            ('Reserved', '63', None),
-        ]),
+    '0xa01b': [  # KAANAPALI / SM8850
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0=0 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35 39:36=0x0 2'),
+        (0x221c0098, 'WRITE_PERMISSIONS', '5=1 6=1 7=1 8=1 9=1 14=1 - 27=1 28=1 34 35'),
+        (0x221c00a0, 'READ_PERMISSIONS', '28=1'),
+        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', '27=1 28=1'),
+        (0x221c00b0, 'DEBUG_DISABLE',
+         '+3 9=1 10=1 11=1 - - 12=1 13=1 35=1 36=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 45=1 ' +
+         '46=1 47=1 - 49=1 29=1 30=1 14=1 15=1 20=1 21=1 25=1 26=1 22=1 - - - - - 16=1 17=1 5=1 ' +
+         '51=1 52=1 53=1'),
+        (0x221c0158, 'OEM_CONFIG', '0 1 2 3 4 9:5 - 11:10 13 14 15 16 18:17 19 22 23 27 28=0 30:29'),
+        (0x221c0160, 'OEM_CONFIG', '+19 2:1=0x0 3 4 6 10 - - 16 17 30=1 - 47:32=OEM_VALUE 63:48'),
+        (0x221c0168, 'OEM_CONFIG', '+32 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c0840, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c0848, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c0850, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c0858, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c0860, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c0868, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c0870, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c0878, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c0880, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c0888, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c0890, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c0898, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c08a0, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c1958, 'OEM_SPARE_0', '63:0'),
+        (0x221c1960, 'OEM_SPARE_0', '63:0'),
+        (0x221c1968, 'OEM_SPARE_0', '63:0'),
+        (0x221c1970, 'OEM_SPARE_1', '63:0'),
+        (0x221c1978, 'OEM_SPARE_1', '63:0'),
+    ],
+    '0xa022': [  # MOLOKAI / SM8845
+        (0x221c0090, 'OEM_SECURITY_POLICY', '0=0 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35 - 2'),
+        (0x221c0098, 'WRITE_PERMISSIONS', '5=1 6=1 7=1 8=1 9=1 14=1 - 27=1 28=1 34 35'),
+        (0x221c00a0, 'READ_PERMISSIONS', '28=1'),
+        (0x221c00a8, 'FUSE_REDUNDANCY_ENABLE', '27=1 28=1'),
+        (0x221c00b0, 'DEBUG_DISABLE',
+         '+3 9=1 10=1 11=1 - - 12=1 13=1 35=1 36=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 45=1 ' +
+         '46=1 47=1 - 49=1 29=1 30=1 14=1 15=1 20=1 21=1 25=1 26=1 22=1 54=0 55=0 - - - 16=1 ' +
+         '17=1 5=1 51=1 52=1 53=1'),
+        (0x221c0158, 'OEM_CONFIG', '0 1 2 3 4 9:5 - 11:10 13 14 15 16 18:17 19 22 23 - 28=0 30:29'),
+        (0x221c0160, 'OEM_CONFIG', '+21 4 - - - - - - 30=1 - 47:32=OEM_VALUE 63:48'),
+        (0x221c0168, 'OEM_CONFIG', '+32 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c0840, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c0848, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c0850, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c0858, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c0860, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c0868, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c0870, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c0878, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c0880, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c0888, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c0890, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c0898, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c08a0, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c1958, 'OEM_SPARE_0', '63:0'),
+        (0x221c1960, 'OEM_SPARE_0', '63:0'),
+        (0x221c1968, 'OEM_SPARE_0', '63:0'),
+        (0x221c1970, 'OEM_SPARE_1', '63:0'),
+        (0x221c1978, 'OEM_SPARE_1', '63:0'),
+    ],
+    '0xa023': [  # HAWI / SM8975
+        (0x221c00a0, 'OEM_SECURITY_POLICY', '0=0 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35=0 - 2'),
+        (0x221c00a8, 'WRITE_PERMISSIONS', '5=1 6=1 7=1 8=1 9=1 14=1 - 28=1 29=1 35 36'),
+        (0x221c00b0, 'READ_PERMISSIONS', '29=1 35=0 36=0'),
+        (0x221c00b8, 'FUSE_REDUNDANCY_ENABLE', '28=1 29=1'),
+        (0x221c00c0, 'DEBUG_DISABLE',
+         '+3 9=1 10=1 11=1 - - 12=1 13=1 35=1 36=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 45=1 ' +
+         '46=1 47=1 - 49=1 29=1 30=1 14=1 15=1 20=1 - 25=1 26=1 - - - - - - 16=1 17=1 5=1 51=1 ' +
+         '52=1 53=1 21=1 22=1 37=1'),
+        (0x221c0168, 'OEM_CONFIG',
+         '0 1 2 3 4 9:5 - 11:10 13 14 15 16 - 19 22 23 27 28=0 30:29 - - - - - - - - - - - - - ' +
+         '- - - - - - 31'),
+        (0x221c0170, 'OEM_CONFIG', '+19 2:1=0x0 3 4 6 10 - - 16 17 30=1 - 47:32=OEM_VALUE 63:48 - - - - - - - 11=0 20:18'),
+        (0x221c0178, 'OEM_CONFIG', '+12 43:41 - - - - - - - - - - - - - - - - - - - 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c0800, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c0808, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c0810, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c0818, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c0820, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c0828, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c0830, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c0838, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c0840, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c0848, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c0850, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c0858, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c0860, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c19c8, 'OEM_SPARE_0', '63:0'),
+        (0x221c19d0, 'OEM_SPARE_0', '63:0'),
+        (0x221c19d8, 'OEM_SPARE_0', '63:0'),
+        (0x221c19e0, 'OEM_SPARE_1', '63:0'),
+        (0x221c19e8, 'OEM_SPARE_1', '63:0'),
+        (0x221c19f0, 'OEM_SPARE_1', '63:0'),
+    ],
+    '0xa02a': [  # MAILI / SM8950
+        (0x221c00a0, 'OEM_SECURITY_POLICY', '0=0 1=1 4=1 5=1 11=1 17:16=0x3 33=1 34=1 35=0 - 2'),
+        (0x221c00a8, 'WRITE_PERMISSIONS', '5=1 6=1 7=1 8=1 9=1 14=1 - 28=1 29=1 35 36'),
+        (0x221c00b0, 'READ_PERMISSIONS', '29=1 35=0 36=0'),
+        (0x221c00b8, 'FUSE_REDUNDANCY_ENABLE', '28=1 29=1'),
+        (0x221c00c0, 'DEBUG_DISABLE',
+         '+3 9=1 10=1 11=1 - - 12=1 13=1 35=1 36=1 - - 38=1 39=1 40=1 41=1 42=1 43=1 44=1 45=1 ' +
+         '46=1 47=1 - 49=1 29=1 30=1 14=1 15=1 20=1 - 25=1 26=1 - 54=1 55=1 - - - 16=1 17=1 5=1 ' +
+         '51=1 52=1 53=1 21=1 22=1 37=1'),
+        (0x221c0168, 'OEM_CONFIG',
+         '0 1 2 3 4 9:5 - 11:10 13 14 15 16 - 19 22 23 27 28=0 30:29 - - - - - - - - - - - - - ' +
+         '- - - - - - 31'),
+        (0x221c0170, 'OEM_CONFIG', '+19 2:1=0x0 3 4 6 10 - - 16 17 30=1 - 47:32=OEM_VALUE 63:48 - - - - - - - 11 20:18'),
+        (0x221c0178, 'OEM_CONFIG', '+12 43:41 - - - - - - - - - - - - - - - - - - - 15:0 31:16 35:32=0xf - - 40'),
+        (0x221c0800, 'MRC_HASH', 'MRC_HASH@55:0=OEM_VALUE;FEC_204@62:56'),
+        (0x221c0808, 'MRC_HASH', 'MRC_HASH@55:0;FEC_205@62:56'),
+        (0x221c0810, 'MRC_HASH', 'MRC_HASH@55:0;FEC_206@62:56'),
+        (0x221c0818, 'MRC_HASH', 'MRC_HASH@55:0;FEC_207@62:56'),
+        (0x221c0820, 'MRC_HASH', 'MRC_HASH@55:0;FEC_208@62:56'),
+        (0x221c0828, 'MRC_HASH', 'MRC_HASH@55:0;FEC_209@62:56'),
+        (0x221c0830, 'MRC_HASH', 'MRC_HASH@55:0;FEC_210@62:56'),
+        (0x221c0838, 'MRC_HASH', 'MRC_HASH@55:0;FEC_211@62:56'),
+        (0x221c0840, 'MRC_HASH', 'MRC_HASH@55:0;FEC_212@62:56'),
+        (0x221c0848, 'MRC_HASH', 'MRC_HASH@7:0;FEC_213@62:56'),
+        (0x221c0850, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - 62:56'),
+        (0x221c0858, 'OEM_PRODUCT_SEED', '55:0=OEM_VALUE - - - - 62:56'),
+        (0x221c0860, 'OEM_PRODUCT_SEED', '15:0=OEM_VALUE - - - - - 62:56'),
+        (0x221c19c8, 'OEM_SPARE_0', '63:0'),
+        (0x221c19d0, 'OEM_SPARE_0', '63:0'),
+        (0x221c19d8, 'OEM_SPARE_0', '63:0'),
+        (0x221c19e0, 'OEM_SPARE_1', '63:0'),
+        (0x221c19e8, 'OEM_SPARE_1', '63:0'),
+        (0x221c19f0, 'OEM_SPARE_1', '63:0'),
+    ],
+    'msm8996': [
+        (0x00070150, 'Read permissions',
+         'Read permissions read disable@3;Write permissions read disable@4;' +
+         'FEC enables read disable@5;Anti-rollback #1 read disable@6;' +
+         'Anti-rollback #2 read disable@7;Anti-rollback #3 read disable@8;' +
+         'Anti-rollback #4 read disable@9;OEM configuration read disable@10;' +
+         'Public key hash 0 read disable@12;OEM image encryption key read disable@23;' +
+         'OEM secure boot read disable@24;Secondary key derivation key read disable@26;' +
+         'Image encryption key 1 read disable@29;Public key hash 1 read disable@30;' +
+         'OEM Spare 31 read disable@31;OEM Spare 32 read disable@32;' +
+         'OEM Spare 33 read disable@33;OEM Spare 34 read disable@34;' +
+         'OEM Spare 35 read disable@35;OEM Spare 36 read disable@36;' +
+         'OEM Spare 37 read disable@37;OEM Spare 38 read disable@38;' +
+         'OEM Spare 39 read disable@39;OEM Spare 40 read disable@40;' +
+         'OEM Spare 41 read disable@41;OEM Spare 42 read disable@42;' +
+         'OEM Spare 43 read disable@43;OEM Spare 44 read disable@44'),
+        (0x00070158, 'Write permissions',
+         'Read permissions write disable@3;Write permissions write disable@4;' +
+         'FEC enables write disable@5;Anti-Rollback #1 write disable@6;' +
+         'Anti-Rollback #2 write disable@7;Anti-Rollback #3 write disable@8;' +
+         'Anti-Rollback #4 write disable@9;OEM configuration write disable@10;' +
+         'Public key hash 0 write disable@12;OEM image encryption key write disable@23;' +
+         'OEM secure boot write disable@24;Secondary key derivation key write disable@26;' +
+         'Image encryption key 1 write disable@29;Public key hash 1 write disable@30;' +
+         'OEM Spare 31 write disable@31;OEM Spare 32 write disable@32;' +
+         'OEM Spare 33 write disable@33;OEM Spare 34 write disable@34;' +
+         'OEM Spare 35 write disable@35;OEM Spare 36 write disable@36;' +
+         'OEM Spare 37 write disable@37;OEM Spare 38 write disable@38;' +
+         'OEM Spare 39 write disable@39;OEM Spare 40 write disable@40;' +
+         'OEM Spare 41 write disable@41;OEM Spare 42 write disable@42;' +
+         'OEM Spare 43 write disable@43;OEM Spare 44 write disable@44'),
+        (0x00070160, 'FEC enables',
+         'OEM image encryption key FEC enable@23;OEM secure boot FEC enable@24;' +
+         'Secondary key derivation key FEC enable@26;Image encryption key 1 FEC enable@29;' +
+         'Public key hash 1 FEC enable@30'),
+        (0x00070168, 'Anti–rollback',
+         'XBL0[0]@0;XBL0[1]@1;XBL0[2]@2;XBL0[3]@3;XBL0[4]@4;XBL0[5]@5;XBL0[6]@6;XBL0[7]@7;' +
+         'XBL0[8]@8;XBL0[9]@9;XBL0[10]@10;XBL0[11]@11;XBL0[12]@12;XBL0[13]@13;XBL0[14]@14;' +
+         'XBL0[15]@15;XBL0[16]@16;XBL0[17]@17;XBL0[18]@18;XBL0[19]@19;XBL0[20]@20;XBL0[21]@21;' +
+         'XBL0[22]@22;XBL0[23]@23;XBL0[24]@24;XBL0[25]@25;XBL0[26]@26;XBL0[27]@27;XBL0[28]@28;' +
+         'XBL0[29]@29;XBL0[30]@30;XBL0[31]@31;XBL1[0]@32;XBL1[1]@33;XBL1[2]@34;XBL1[3]@35;' +
+         'XBL1[4]@36;XBL1[5]@37;XBL1[6]@38;XBL1[7]@39;XBL1[8]@40;XBL1[9]@41;XBL1[10]@42;' +
+         'XBL1[11]@43;XBL1[12]@44;XBL1[13]@45;XBL1[14]@46;XBL1[15]@47;XBL1[16]@48;XBL1[17]@49;' +
+         'XBL1[18]@50;XBL1[19]@51;XBL1[20]@52;XBL1[21]@53;XBL1[22]@54;XBL1[23]@55;XBL1[24]@56;' +
+         'XBL1[25]@57;XBL1[26]@58;XBL1[27]@59;XBL1[28]@60;XBL1[29]@61;XBL1[30]@62;XBL1[31]@63'),
+        (0x00070170, 'Anti–rollback',
+         'PIL_SUBSYSTEM_31_0[0]@0;PIL_SUBSYSTEM_31_0[1]@1;PIL_SUBSYSTEM_31_0[2]@2;' +
+         'PIL_SUBSYSTEM_31_0[3]@3;PIL_SUBSYSTEM_31_0[4]@4;PIL_SUBSYSTEM_31_0[5]@5;' +
+         'PIL_SUBSYSTEM_31_0[6]@6;PIL_SUBSYSTEM_31_0[7]@7;PIL_SUBSYSTEM_31_0[8]@8;' +
+         'PIL_SUBSYSTEM_31_0[9]@9;PIL_SUBSYSTEM_31_0[10]@10;PIL_SUBSYSTEM_31_0[11]@11;' +
+         'PIL_SUBSYSTEM_31_0[12]@12;PIL_SUBSYSTEM_31_0[13]@13;PIL_SUBSYSTEM_31_0[14]@14;' +
+         'PIL_SUBSYSTEM_31_0[15]@15;PIL_SUBSYSTEM_31_0[16]@16;PIL_SUBSYSTEM_31_0[17]@17;' +
+         'PIL_SUBSYSTEM_31_0[18]@18;PIL_SUBSYSTEM_31_0[19]@19;PIL_SUBSYSTEM_31_0[20]@20;' +
+         'PIL_SUBSYSTEM_31_0[21]@21;PIL_SUBSYSTEM_31_0[22]@22;PIL_SUBSYSTEM_31_0[23]@23;' +
+         'PIL_SUBSYSTEM_31_0[24]@24;PIL_SUBSYSTEM_31_0[25]@25;PIL_SUBSYSTEM_31_0[26]@26;' +
+         'PIL_SUBSYSTEM_31_0[27]@27;PIL_SUBSYSTEM_31_0[28]@28;PIL_SUBSYSTEM_31_0[29]@29;' +
+         'PIL_SUBSYSTEM_31_0[30]@30;PIL_SUBSYSTEM_31_0[31]@31;TZ[0]@32;TZ[1]@33;TZ[2]@34;' +
+         'TZ[3]@35;TZ[4]@36;TZ[5]@37;TZ[6]@38;TZ[7]@39;TZ[8]@40;TZ[9]@41;TZ[10]@42;TZ[11]@43;' +
+         'TZ[12]@44;TZ[13]@45;TZ[14]@46;TZ[15]@47;TZ[16]@48;RPM[0]@49;RPM[1]@50;RPM[2]@51;' +
+         'RPM[3]@52;RPM[4]@53;RPM[5]@54;RPM[6]@55;RPM[7]@56'),
+        (0x00070178, 'Anti–rollback',
+         'SAFESWITCH[0]@0;SAFESWITCH[1]@1;SAFESWITCH[2]@2;SAFESWITCH[3]@3;SAFESWITCH[4]@4;' +
+         'SAFESWITCH[5]@5;SAFESWITCH[6]@6;SAFESWITCH[7]@7;PIL_SUBSYSTEM_47_32[32]@8;' +
+         'PIL_SUBSYSTEM_47_32[33]@9;PIL_SUBSYSTEM_47_32[34]@10;PIL_SUBSYSTEM_47_32[35]@11;' +
+         'PIL_SUBSYSTEM_47_32[36]@12;PIL_SUBSYSTEM_47_32[37]@13;PIL_SUBSYSTEM_47_32[38]@14;' +
+         'PIL_SUBSYSTEM_47_32[39]@15;PIL_SUBSYSTEM_47_32[40]@16;PIL_SUBSYSTEM_47_32[41]@17;' +
+         'PIL_SUBSYSTEM_47_32[42]@18;PIL_SUBSYSTEM_47_32[43]@19;PIL_SUBSYSTEM_47_32[44]@20;' +
+         'PIL_SUBSYSTEM_47_32[45]@21;PIL_SUBSYSTEM_47_32[46]@22;PIL_SUBSYSTEM_47_32[47]@23;' +
+         'RPMB_KEY_PROVISIONED@24;TQS_HASH_ACTIVE[0]@25;TQS_HASH_ACTIVE[1]@26;' +
+         'TQS_HASH_ACTIVE[2]@27;TQS_HASH_ACTIVE[3]@28;TQS_HASH_ACTIVE[4]@29;HYPERVISOR[0]@32;' +
+         'HYPERVISOR[1]@33;HYPERVISOR[2]@34;HYPERVISOR[3]@35;HYPERVISOR[4]@36;HYPERVISOR[5]@37;' +
+         'HYPERVISOR[6]@38;HYPERVISOR[7]@39;HYPERVISOR[8]@40;HYPERVISOR[9]@41;HYPERVISOR[10]@42;' +
+         'HYPERVISOR[11]@43;DEBUG_POLICY[0]@44;DEBUG_POLICY[1]@45;DEBUG_POLICY[2]@46;' +
+         'DEBUG_POLICY[3]@47;DEBUG_POLICY[4]@48;DEVICE_CFG[0]@49;DEVICE_CFG[1]@50;' +
+         'DEVICE_CFG[2]@51;DEVICE_CFG[3]@52;DEVICE_CFG[4]@53;DEVICE_CFG[5]@54;DEVICE_CFG[6]@55;' +
+         'DEVICE_CFG[7]@56;DEVICE_CFG[8]@57;DEVICE_CFG[9]@58;DEVICE_CFG[10]@59'),
+        (0x00070180, 'Anti–rollback',
+         'MBA[0]@0;MBA[1]@1;MBA[2]@2;MBA[3]@3;MBA[4]@4;MBA[5]@5;MBA[6]@6;MBA[7]@7;MBA[8]@8;' +
+         'MBA[9]@9;MBA[10]@10;MBA[11]@11;MBA[12]@12;MBA[13]@13;MBA[14]@14;MBA[15]@15;MSS[0]@16;' +
+         'MSS[1]@17;MSS[2]@18;MSS[3]@19;MSS[4]@20;MSS[5]@21;MSS[6]@22;MSS[7]@23;MSS[8]@24;' +
+         'MSS[9]@25;MSS[10]@26;MSS[11]@27;MSS[12]@28;MSS[13]@29;MSS[14]@30;MSS[15]@31'),
+        (0x00070188, 'OEM config',
+         'E_DLOAD_DISABLE@0;ENUM_TIMEOUT@1;FORCE_DLOAD_DISABLE@2;FAST_BOOT[0]@5;FAST_BOOT[1]@6;' +
+         'FAST_BOOT[2]@7;FAST_BOOT[3]@8;FAST_BOOT[4]@9;SW_FUSE_PROG_DISABLE@12;' +
+         'SPDM_SECURE_MODE@13;WDOG_EN@14;PBL_LOG_DISABLE@15;IMAGE_ENCRYPTION_ENABLE@19;' +
+         'DISABLE_ROT_TRANSFER@20;SW_ROT_USE_SERIAL_NUM@21;USB_SS_DISABLE@22;' +
+         'APPS_HASH_INTEGRITY_CHECK_DISABLE@23;MSS_HASH_INTEGRITY_CHECK_DISABLE@24;' +
+         'DEBUG_POLICY_DISABLE@28;ALL_DEBUG_DISABLE@29;SSC_Q6_ETM_DISABLE@37;' +
+         'RPM_DAPEN_DISABLE@38;DAP_DEVICEEN_DISABLE@39;APPS0_DBGEN_DISABLE@40;' +
+         'DAP_DBGEN_DISABLE@42;LPASS_DBGEN_DISABLE@43;WCSS_DBGEN_DISABLE@44;' +
+         'RPM_DBGEN_DISABLE@45;SSC_DBGEN_DISABLE@47;SSC_Q6_DBGEN_DISABLE@48;' +
+         'VENUS_0_DBGEN_DISABLE@49;A5x_ISDB_DBGEN_DISABLE@50;GSS_A5_DBGEN_DISABLE@51;' +
+         'MSS_DBGEN_DISABLE@52;APPS0_NIDEN_DISABLE@53;DAP_NIDEN_DISABLE@55;' +
+         'LPASS_NIDEN_DISABLE@56;WCSS_NIDEN_DISABLE@57;RPM_NIDEN_DISABLE@58;' +
+         'SSC_NIDEN_DISABLE@60;GSS_A5_NIDEN_DISABLE@61;MSS_NIDEN_DISABLE@62;' +
+         'APPS0_SPNIDEN_DISABLE@63'),
+        (0x00070190, 'OEM config',
+         'DAP_SPNIDEN_DISABLE@1;SSC_SPNIDEN_DISABLE@3;GSS_A5_SPNIDEN_DISABLE@4;' +
+         'APPS0_SPIDEN_DISABLE@5;DAP_SPIDEN_DISABLE@7;SSC_SPIDEN_DISABLE@9;' +
+         'GSS_A5_SPIDEN_DISABLE@10;SPARE_REG31_SECURE@16;SPARE_REG32_SECURE@17;' +
+         'SPARE_REG33_SECURE@18;SPARE_REG34_SECURE@19;SPARE_REG35_SECURE@20;' +
+         'SPARE_REG36_SECURE@21;SPARE_REG37_SECURE@22;SPARE_REG38_SECURE@23;' +
+         'SPARE_REG39_SECURE@24;SPARE_REG40_SECURE@25;SPARE_REG41_SECURE@26;' +
+         'SPARE_REG42_SECURE@27;SPARE_REG43_SECURE@28;SPARE_REG44_SECURE@29;OEM_HW_ID[0]@32;' +
+         'OEM_HW_ID[1]@33;OEM_HW_ID[2]@34;OEM_HW_ID[3]@35;OEM_HW_ID[4]@36;OEM_HW_ID[5]@37;' +
+         'OEM_HW_ID[6]@38;OEM_HW_ID[7]@39;OEM_HW_ID[8]@40;OEM_HW_ID[9]@41;OEM_HW_ID[10]@42;' +
+         'OEM_HW_ID[11]@43;OEM_HW_ID[12]@44;OEM_HW_ID[13]@45;OEM_HW_ID[14]@46;OEM_HW_ID[15]@47;' +
+         'OEM_PRODUCT_ID[0]@48;OEM_PRODUCT_ID[1]@49;OEM_PRODUCT_ID[2]@50;OEM_PRODUCT_ID[3]@51;' +
+         'OEM_PRODUCT_ID[4]@52;OEM_PRODUCT_ID[5]@53;OEM_PRODUCT_ID[6]@54;OEM_PRODUCT_ID[7]@55;' +
+         'OEM_PRODUCT_ID[8]@56;OEM_PRODUCT_ID[9]@57;OEM_PRODUCT_ID[10]@58;OEM_PRODUCT_ID[11]@59;' +
+         'OEM_PRODUCT_ID[12]@60;OEM_PRODUCT_ID[13]@61;OEM_PRODUCT_ID[14]@62;' +
+         'OEM_PRODUCT_ID[15]@63'),
+        (0x00070198, 'OEM config',
+         'PERIPH_PID[0]@0;PERIPH_PID[1]@1;PERIPH_PID[2]@2;PERIPH_PID[3]@3;PERIPH_PID[4]@4;' +
+         'PERIPH_PID[5]@5;PERIPH_PID[6]@6;PERIPH_PID[7]@7;PERIPH_PID[8]@8;PERIPH_PID[9]@9;' +
+         'PERIPH_PID[10]@10;PERIPH_PID[11]@11;PERIPH_PID[12]@12;PERIPH_PID[13]@13;' +
+         'PERIPH_PID[14]@14;PERIPH_PID[15]@15;PERIPH_VID[0]@16;PERIPH_VID[1]@17;' +
+         'PERIPH_VID[2]@18;PERIPH_VID[3]@19;PERIPH_VID[4]@20;PERIPH_VID[5]@21;PERIPH_VID[6]@22;' +
+         'PERIPH_VID[7]@23;PERIPH_VID[8]@24;PERIPH_VID[9]@25;PERIPH_VID[10]@26;' +
+         'PERIPH_VID[11]@27;PERIPH_VID[12]@28;PERIPH_VID[13]@29;PERIPH_VID[14]@30;' +
+         'PERIPH_VID[15]@31;ANTI_ROLLBACK_FEATURE_EN[0]@32;ANTI_ROLLBACK_FEATURE_EN[1]@33;' +
+         'ANTI_ROLLBACK_FEATURE_EN[2]@34;ANTI_ROLLBACK_FEATURE_EN[3]@35;' +
+         'ANTI_ROLLBACK_FEATURE_EN[4]@36;ANTI_ROLLBACK_FEATURE_EN[5]@37;' +
+         'ANTI_ROLLBACK_FEATURE_EN[6]@38;ANTI_ROLLBACK_FEATURE_EN[7]@39'),
+        (0x00070378, 'OEM secure boot',
+         'OEM_SECURE_BOOT1_ROM_PK_HASH_IDX0@0;OEM_SECURE_BOOT1_ROM_PK_HASH_IDX1@1;' +
+         'OEM_SECURE_BOOT1_ROM_PK_HASH_IDX2@2;OEM_SECURE_BOOT1_ROM_PK_HASH_IDX3@3;' +
+         'OEM_SECURE_BOOT1_PK_HASH_IN_FUSE@4;OEM_SECURE_BOOT1_AUTH_EN@5;' +
+         'OEM_SECURE_BOOT1_USE_SERIAL_NUM@6;OEM_SECURE_BOOT2_ROM_PK_HASH_IDX0@8;' +
+         'OEM_SECURE_BOOT2_ROM_PK_HASH_IDX1@9;OEM_SECURE_BOOT2_ROM_PK_HASH_IDX2@10;' +
+         'OEM_SECURE_BOOT2_ROM_PK_HASH_IDX3@11;OEM_SECURE_BOOT2_PK_HASH_IN_FUSE@12;' +
+         'OEM_SECURE_BOOT2_AUTH_EN@13;OEM_SECURE_BOOT2_USE_SERIAL_NUM@14;' +
+         'OEM_SECURE_BOOT3_ROM_PK_HASH_IDX0@16;OEM_SECURE_BOOT3_ROM_PK_HASH_IDX1@17;' +
+         'OEM_SECURE_BOOT3_ROM_PK_HASH_IDX2@18;OEM_SECURE_BOOT3_ROM_PK_HASH_IDX3@19;' +
+         'OEM_SECURE_BOOT3_PK_HASH_IN_FUSE@20;OEM_SECURE_BOOT3_AUTH_EN@21;' +
+         'OEM_SECURE_BOOT3_USE_SERIAL_NUM@22;OEM_SECURE_BOOT4_ROM_PK_HASH_IDX0@24;' +
+         'OEM_SECURE_BOOT4_ROM_PK_HASH_IDX1@25;OEM_SECURE_BOOT4_ROM_PK_HASH_IDX2@26;' +
+         'OEM_SECURE_BOOT4_ROM_PK_HASH_IDX3@27;OEM_SECURE_BOOT4_PK_HASH_IN_FUSE@28;' +
+         'OEM_SECURE_BOOT4_AUTH_EN@29;OEM_SECURE_BOOT4_USE_SERIAL_NUM@30;' +
+         'OEM_SECURE_BOOT5_ROM_PK_HASH_IDX0@32;OEM_SECURE_BOOT5_ROM_PK_HASH_IDX1@33;' +
+         'OEM_SECURE_BOOT5_ROM_PK_HASH_IDX2@34;OEM_SECURE_BOOT5_ROM_PK_HASH_IDX3@35;' +
+         'OEM_SECURE_BOOT5_PK_HASH_IN_FUSE@36;OEM_SECURE_BOOT5_AUTH_EN@37;' +
+         'OEM_SECURE_BOOT5_USE_SERIAL_NUM@38;OEM_SECURE_BOOT6_ROM_PK_HASH_IDX0@40;' +
+         'OEM_SECURE_BOOT6_ROM_PK_HASH_IDX1@41;OEM_SECURE_BOOT6_ROM_PK_HASH_IDX2@42;' +
+         'OEM_SECURE_BOOT6_ROM_PK_HASH_IDX3@43;OEM_SECURE_BOOT6_PK_HASH_IN_FUSE@44;' +
+         'OEM_SECURE_BOOT6_AUTH_EN@45;OEM_SECURE_BOOT6_USE_SERIAL_NUM@46;' +
+         'OEM_SECURE_BOOT7_ROM_PK_HASH_IDX0@48;OEM_SECURE_BOOT7_ROM_PK_HASH_IDX1@49;' +
+         'OEM_SECURE_BOOT7_ROM_PK_HASH_IDX2@50;OEM_SECURE_BOOT7_ROM_PK_HASH_IDX3@51;' +
+         'OEM_SECURE_BOOT7_PK_HASH_IN_FUSE@52;OEM_SECURE_BOOT7_AUTH_EN@53;' +
+         'OEM_SECURE_BOOT7_USE_SERIAL_NUM@54;FEC bit@56;FEC bit@57;FEC bit@58;FEC bit@59;' +
+         'FEC bit@60;FEC bit@61;FEC bit@62;Reserved@63'),
+        (0x00070380, 'OEM secure boot',
+         'OEM_SECURE_BOOT8_ROM_PK_HASH_IDX0@0;OEM_SECURE_BOOT8_ROM_PK_HASH_IDX1@1;' +
+         'OEM_SECURE_BOOT8_ROM_PK_HASH_IDX2@2;OEM_SECURE_BOOT8_ROM_PK_HASH_IDX3@3;' +
+         'OEM_SECURE_BOOT8_PK_HASH_IN_FUSE@4;OEM_SECURE_BOOT8_AUTH_EN@5;' +
+         'OEM_SECURE_BOOT8_USE_SERIAL_NUM@6;OEM_SECURE_BOOT9_ROM_PK_HASH_IDX0@8;' +
+         'OEM_SECURE_BOOT9_ROM_PK_HASH_IDX1@9;OEM_SECURE_BOOT9_ROM_PK_HASH_IDX2@10;' +
+         'OEM_SECURE_BOOT9_ROM_PK_HASH_IDX3@11;OEM_SECURE_BOOT9_PK_HASH_IN_FUSE@12;' +
+         'OEM_SECURE_BOOT9_AUTH_EN@13;OEM_SECURE_BOOT9_USE_SERIAL_NUM@14;' +
+         'OEM_SECURE_BOOT10_ROM_PK_HASH_IDX0@16;OEM_SECURE_BOOT10_ROM_PK_HASH_IDX1@17;' +
+         'OEM_SECURE_BOOT10_ROM_PK_HASH_IDX2@18;OEM_SECURE_BOOT10_ROM_PK_HASH_IDX3@19;' +
+         'OEM_SECURE_BOOT10_PK_HASH_IN_FUSE@20;OEM_SECURE_BOOT10_AUTH_EN@21;' +
+         'OEM_SECURE_BOOT10_USE_SERIAL_NUM@22;OEM_SECURE_BOOT11_ROM_PK_HASH_IDX0@24;' +
+         'OEM_SECURE_BOOT11_ROM_PK_HASH_IDX1@25;OEM_SECURE_BOOT11_ROM_PK_HASH_IDX2@26;' +
+         'OEM_SECURE_BOOT11_ROM_PK_HASH_IDX3@27;OEM_SECURE_BOOT11_PK_HASH_IN_FUSE@28;' +
+         'OEM_SECURE_BOOT11_AUTH_EN@29;OEM_SECURE_BOOT11_USE_SERIAL_NUM@30;' +
+         'OEM_SECURE_BOOT12_ROM_PK_HASH_IDX0@32;OEM_SECURE_BOOT12_ROM_PK_HASH_IDX1@33;' +
+         'OEM_SECURE_BOOT12_ROM_PK_HASH_IDX2@34;OEM_SECURE_BOOT12_ROM_PK_HASH_IDX3@35;' +
+         'OEM_SECURE_BOOT12_PK_HASH_IN_FUSE@36;OEM_SECURE_BOOT12_AUTH_EN@37;' +
+         'OEM_SECURE_BOOT12_USE_SERIAL_NUM@38;OEM_SECURE_BOOT13_ROM_PK_HASH_IDX0@40;' +
+         'OEM_SECURE_BOOT13_ROM_PK_HASH_IDX1@41;OEM_SECURE_BOOT13_ROM_PK_HASH_IDX2@42;' +
+         'OEM_SECURE_BOOT13_ROM_PK_HASH_IDX3@43;OEM_SECURE_BOOT13_PK_HASH_IN_FUSE@44;' +
+         'OEM_SECURE_BOOT13_AUTH_EN@45;OEM_SECURE_BOOT13_USE_SERIAL_NUM@46;' +
+         'OEM_SECURE_BOOT14_ROM_PK_HASH_IDX0@48;OEM_SECURE_BOOT14_ROM_PK_HASH_IDX1@49;' +
+         'OEM_SECURE_BOOT14_ROM_PK_HASH_IDX2@50;OEM_SECURE_BOOT14_ROM_PK_HASH_IDX3@51;' +
+         'OEM_SECURE_BOOT14_PK_HASH_IN_FUSE@52;OEM_SECURE_BOOT14_AUTH_EN@53;' +
+         'OEM_SECURE_BOOT14_USE_SERIAL_NUM@54;FEC bit@56;FEC bit@57;FEC bit@58;FEC bit@59;' +
+         'FEC bit@60;FEC bit@61;FEC bit@62;Reserved@63'),
     ],
 }
 
+def _bit_key(bits):
+    """sort key for a '31' or '17:16' bit spec"""
+    lo, _, hi = bits.partition(':')
+    return (int(hi or lo), int(lo))
+
+def _expand_fuse_rows():
+    """FUSE_FIELDS + FUSE_ROWS -> {soc: [(address, region, [(name, bits, rec)])]}."""
+    out = {}
+    for soc, rows in FUSE_ROWS.items():
+        table = []
+        for addr, region, spec in rows:
+            fuses = []
+            if region in FUSE_FIELDS:
+                # one token per field name; zip stops at the shorter one, which
+                # is how trailing absent fields can be left off
+                toks = spec.split()
+                off = int(toks.pop(0)[1:]) if toks and toks[0][0] == '+' else 0
+                for name, tok in zip(FUSE_FIELDS[region].split(';')[off:], toks):
+                    if tok == '-':
+                        continue
+                    bits, eq, rec = tok.partition('=')
+                    fuses.append((name, bits, rec if eq else None))
+                fuses.sort(key=lambda f: _bit_key(f[1]))
+            else:
+                # region with nothing to share: names stay inline
+                for item in (spec.split(';') if spec else ()):
+                    name, _, rest = item.partition('@')
+                    bits, eq, rec = rest.partition('=')
+                    fuses.append((name, bits, rec if eq else None))
+            table.append((addr, region, fuses))
+        out[soc] = table
+    return out
+
+FUSE_TABLES = _expand_fuse_rows()
 
 
-# one per-soc view over the three built-in tables above, shaped exactly like what
-# load_security_profiles() returns: {soc: {debug vectors..., fuse_table, sw_ids,
-# name}}. the built-in and --security-profile paths then share a single lookup
-# instead of every consumer carrying its own fallback, and a profile xml can
-# override one key (say sw_ids) without hiding the built-ins for the others.
+# one per-soc view over the built-in tables, shaped like load_security_profiles()
+# output, so built-in and --security-profile share one lookup and an xml can
+# override a single key without hiding the built-ins for the rest.
 def _builtin_soc_profiles():
     out = {}
     for soc, vectors in DEFAULT_DEBUG_OPTIONS.items():
@@ -4524,8 +2824,32 @@ def is_sec_dat(data):
     m1, m2 = struct.unpack_from('<II', data, 0)
     return m1 == SECDAT_MAGIC1 and m2 == SECDAT_MAGIC2
 
+SECDAT_ENTRY = 20            # <IIIII> region_type, address, lsb, msb, operation
+
+def _secdat_entries(data, off, count, what="fuse"):
+    """read `count` fuse entries at `off`, clamped to what the file actually holds.
+    a truncated or corrupt sec.dat used to raise struct.error out of the tool."""
+    if off < 0 or off > len(data):
+        print(c(RED, f"  {what} entries start at 0x{off:x}, past end of file"
+                     f" (0x{len(data):x})."))
+        return [], len(data)
+    fits = (len(data) - off) // SECDAT_ENTRY
+    if count > fits:
+        print(c(RED, f"  Truncated: header declares {count} {what} entries,"
+                     f" only {fits} fit in the file."))
+        count = fits
+    entries = [struct.unpack_from('<IIIII', data, off + i * SECDAT_ENTRY) for i in range(count)]
+    return entries, off + count * SECDAT_ENTRY
+
+def _secdat_at(data, off, size, what):
+    """true when `size` bytes are really there; reports it once if not"""
+    if off >= 0 and off + size <= len(data):
+        return True
+    print(c(RED, f"  Truncated: {what} needs {size} bytes at 0x{off:x},"
+                 f" file ends at 0x{len(data):x}."))
+    return False
+
 def _fuse_rows(entries, region_map, op_map):
-    # fuse entry is <IIIII> region_type, address, lsb, msb, operation
     rows = [('Index', 'Region Type', 'MSB', 'LSB', 'Operation', 'Address')]
     for i, (rt, addr, lsb, msb, op) in enumerate(entries):
         rows.append((str(i), str(region_map.get(rt, rt)), hexs(msb), f"{lsb:x}",
@@ -4584,41 +2908,52 @@ def _print_fuse_augmented(entries, fuse_rows, src):
 
 def _read_secdat_segment(data, seg_off, seg_type, fuse_rows=None, src=None):
     # segment = fuse header (version, size, count, reserved) + count fuse entries
-    ver, fsize, fcount = struct.unpack_from('<III', data, seg_off)
     section(f"{seg_type} Segment Header")
+    if not _secdat_at(data, seg_off, 28, f"{seg_type} segment header"):
+        return len(data)
+    ver, fsize, fcount = struct.unpack_from('<III', data, seg_off)
     field("Version", ver)
     field("Total Fuse Entries Size", f"{fsize} (bytes)")
     field("Number of Fuse Entries", fcount)
-    off = seg_off + 28
-    entries = []
-    for _ in range(fcount):
-        entries.append(struct.unpack_from('<IIIII', data, off)); off += 20
+    entries, off = _secdat_entries(data, seg_off + 28, fcount, seg_type)
     if entries:
         section(f"{seg_type} Segment Entries")
         print(_render_table(_fuse_rows(entries, SECDAT_REGION_V1, SECDAT_OP_V1)))
         _print_fuse_augmented(entries, fuse_rows, src)
     return off
 
+def _secdat_footer(data, off):
+    section("Sec Dat Footer")
+    if not _secdat_at(data, off, 32, "footer"):
+        return
+    field("Footer", struct.unpack_from('<32s', data, off)[0].hex())
+
 def print_sec_dat(data, fuse_rows=None, src=None):
     m1, m2, ver = struct.unpack_from('<III', data, 0)
     section("Sec Dat Header")
     field("Magic 1", hexs(m1)); field("Magic 2", hexs(m2)); field("Version", ver)
     if ver == 3:
+        if not _secdat_at(data, 12, 4, "v3 entry count"):
+            return
         fcount = struct.unpack_from('<I', data, 12)[0]
         field("Number of Fuse Entries", fcount)
-        off = 16
-        entries = []
-        for _ in range(fcount):
-            entries.append(struct.unpack_from('<IIIII', data, off)); off += 20
+        entries, off = _secdat_entries(data, 16, fcount)
         section("Fuse Entries")
         print(_render_table(_fuse_rows(entries, SECDAT_REGION_V3, SECDAT_OP_V3)))
         _print_fuse_augmented(entries, fuse_rows, src)
         return
     if ver == 2:
+        if not _secdat_at(data, 12, 24, "v2 header"):
+            return
         sz, info, num_seg = struct.unpack_from('<I16sI', data, 12)
         field("Sec Dat Data Size", f"{sz} (bytes)")
         field("Info", info.rstrip(b'\x00').decode('latin1'))
         field("Number of Segments", num_seg)
+        fits = max(0, (len(data) - 48)) // 8
+        if num_seg > fits:
+            print(c(RED, f"  Truncated: header declares {num_seg} segments,"
+                         f" only {fits} fit in the file."))
+            num_seg = fits
         seg_hdrs = []
         off = 48
         for _ in range(num_seg):
@@ -4629,21 +2964,23 @@ def print_sec_dat(data, fuse_rows=None, src=None):
         for i, (so, st, attr) in enumerate(seg_hdrs):
             rows.append((str(i), hexs(so), str(SECDAT_SEG_TYPE.get(st, st))))
         print(_render_table(rows))
-        end = 48
+        end = off
         for so, st, attr in seg_hdrs:
-            end = _read_secdat_segment(data, so, SECDAT_SEG_TYPE.get(st, st), fuse_rows, src)
-        footer = struct.unpack_from('<32s', data, end)[0]
-        section("Sec Dat Footer"); field("Footer", footer.hex())
+            # the footer follows the last segment to end, not the last one listed
+            end = max(end, _read_secdat_segment(data, so, SECDAT_SEG_TYPE.get(st, st),
+                                                fuse_rows, src))
+        _secdat_footer(data, end)
         return
     if ver == 1:
+        if not _secdat_at(data, 12, 36, "v1 header"):
+            return
         sz, info, _res = struct.unpack_from('<I16s16s', data, 12)
         field("Sec Dat Data Size", f"{sz} (bytes)")
         field("Info", info.rstrip(b'\x00').decode('latin1'))
         off = 48
         if sz != 32:
             off = _read_secdat_segment(data, off, 'Efuse', fuse_rows, src)
-        footer = struct.unpack_from('<32s', data, off)[0]
-        section("Sec Dat Footer"); field("Footer", footer.hex())
+        _secdat_footer(data, off)
         return
     print(c(YELLOW, f"  sec dat version {ver} not structured here."))
 
@@ -4651,7 +2988,7 @@ def _hashseg_soc(seg):
     # first soc hw version from a v7/v8 hash table segment's qti/oem metadata
     try:
         _res, ver, cms, qms, oms = struct.unpack_from('<IIIII', seg, 0)
-    except struct.error:
+    except (struct.error, OverflowError, ValueError):
         return None
     if ver == 6:
         qm, om = mbn_v6_meta(seg)
@@ -4692,23 +3029,24 @@ def print_summary(data, all_roots):
 
     if IMAGE_META:
         section("Platform Binding (what the signature locks this image to)")
-        for i, m in enumerate(dict.fromkeys(IMAGE_META)):   # distinct, in order
-            auth, soc_hw, oem_id, oem_prod, jtag, serials, arb, soc_lc, oem_lc, bound = m
+        for m in dict.fromkeys(IMAGE_META):                 # distinct, in order
             if len(set(IMAGE_META)) > 1:
-                print(f"\n  {BOLD}{auth} metadata{RESET}")
-            if soc_hw:
-                field("SoC Hardware Version" if len(soc_hw) == 1 else "SoC Hardware Versions",
-                      " and ".join(hexs(x) for x in soc_hw), soc_names(soc_hw))
-            field("OEM ID", hexs(oem_id))
-            field("OEM Product ID", hexs(oem_prod))
-            field("Anti-Rollback Version", hexs(arb))
-            field("OEM Lifecycle State", OEM_LIFECYCLE.get(oem_lc, hexs(oem_lc)))
-            if jtag:
-                field("JTAG ID", hexs(jtag))
-            if serials:
-                field("Serial Number" if len(serials) == 1 else "Serial Numbers",
-                      " and ".join(hexs(x) for x in serials))
-            field("Bound to", ", ".join(bound) if bound else "nothing (unbound)")
+                print(f"\n  {BOLD}{m.authority} metadata{RESET}")
+            if m.socs:
+                label = m.soc_label + ("" if len(m.socs) == 1 else "s")
+                field(label, " and ".join(hexs(x) for x in m.socs), soc_names(m.socs))
+            field("OEM ID", hexs(m.oem_id))
+            if m.oem_prod is not None:
+                field("OEM Product ID", hexs(m.oem_prod))
+            field("Anti-Rollback Version", hexs(m.arb))
+            if m.oem_lc is not None:
+                field("OEM Lifecycle State", OEM_LIFECYCLE.get(m.oem_lc, hexs(m.oem_lc)))
+            if m.jtag:
+                field("JTAG ID", hexs(m.jtag))
+            if m.serials:
+                field("Serial Number" if len(m.serials) == 1 else "Serial Numbers",
+                      " and ".join(hexs(x) for x in m.serials))
+            field("Bound to", ", ".join(m.bound) if m.bound else "nothing (unbound)")
 
     section("OEM_PK_HASH (device / QFIL Loader PK hash = SHA of FULL root cert DER)")
     roots, seen = [], set()
@@ -4732,11 +3070,9 @@ def print_summary(data, all_roots):
             print(f"  {DIM}SPKI SHA384 (pubkey only, NOT the fuse): {pk384}{RESET}")
 
 # --- debug policy (apdp / dp.mbn) payload -------------------------------------
-# the DBGP struct that sits in the load segment of a signed debug policy elf.
-# field map from 80-NM248-6 Rev K section 3.1.1 plus the on-target structs
-# (sec_dbg_t in scm_sip_interface.h / SecDbg.h, dbg_policy_t for revision 1).
-# the layout is chosen by matching the struct's own size field, so a wrong guess
-# is reported instead of printed as garbage.
+# DBGP struct in the load segment of a signed debug policy elf. field map from
+# 80-NM248-6 Rev K 3.1.1 + sec_dbg_t (scm_sip_interface.h / SecDbg.h), dbg_policy_t
+# for rev 1. layout picked by matching the struct's own size field.
 DP_MAGIC = b'DBGP'
 
 DP_FLAGS = {
@@ -4822,21 +3158,40 @@ def print_debug_policy(data):
     field("Layout matched", f"{kind}, {n_roots} root slots, "
                             f"{'SHA384' if hash_sz == 48 else 'SHA256'} hashes"
                             f"{', with QTI root list' if has_qti else ''}")
+    # the size field is matched against known layouts with slack, so a truncated
+    # policy is still recognised - decode it as far as the bytes actually go
+    if size > len(data):
+        print(c(RED, f"  Truncated: the size field says {size} bytes,"
+                     f" only {len(data)} are present; decoding what is there."))
+
+    # n le u32s at `off`, or None once the data runs out
+    def u32(off, n=1):
+        if off < 0 or off + 4 * n > len(data):
+            return None
+        return struct.unpack_from('<%dI' % n, data, off)
 
     if kind == 'legacy':
-        (s_start, s_end, _rsv, flags2, flags, img_cnt) = struct.unpack_from('<IIIIII', data, 12)
+        head = u32(12, 6)
+        if head is None:
+            print(c(RED, "  Truncated before the legacy header fields."))
+            return
+        (s_start, s_end, _rsv, flags2, flags, img_cnt) = head
         o = 36
-        images = list(struct.unpack_from('<32I', data, o)); o += 128
-        rch_cnt, = struct.unpack_from('<I', data, o); o += 4
-        serials = None
+        images = list(u32(o, 32) or ()); o += 128
+        rch = u32(o); o += 4
+        rch_cnt = rch[0] if rch else 0
         field("Serial Number Range", f"{hexs(s_start)} .. {hexs(s_end)}")
         if flags2:
             field("Flags2", hexs(flags2))
         flags = flags & 0xFFFFFFFF
         img_bitmap = None
     else:
-        flags, = struct.unpack_from('<Q', data, 12)
-        img_bitmap, rch_cnt = struct.unpack_from('<II', data, 20)
+        head = u32(12, 4)
+        if head is None:
+            print(c(RED, "  Truncated before the flags and root-hash count."))
+            return
+        flags = head[0] | (head[1] << 32)
+        img_bitmap, rch_cnt = head[2], head[3]
         o = 28
         images = None
 
@@ -4891,16 +3246,20 @@ def print_debug_policy(data):
     o = _hashes(o, rch_cnt, "OEM Root Cert Hash")
 
     if kind == 'modern':
-        ser_cnt, = struct.unpack_from('<I', data, o); o += 4
+        sc = u32(o); o += 4
+        if sc is None:
+            return
+        ser_cnt = sc[0]
         field("Serial Number Count", ser_cnt)
         if ser_cnt:
-            ser = struct.unpack_from('<%dI' % min(ser_cnt, 200), data, o)
-            for i, s in enumerate(ser):
-                print(f"    [{i}] {hexs(s)}  ({s})")
+            fits = max(0, len(data) - o) // 4
+            for i, sn in enumerate(u32(o, min(ser_cnt, 200, fits)) or ()):
+                print(f"    [{i}] {hexs(sn)}  ({sn})")
         o += 200 * 4
         if has_qti:
-            qcnt, = struct.unpack_from('<I', data, o); o += 4
-            _hashes(o, qcnt, "QTI Root Cert Hash")
+            qn = u32(o); o += 4
+            if qn:
+                _hashes(o, qn[0], "QTI Root Cert Hash")
 
 
 def main():
@@ -4961,6 +3320,9 @@ def inspect_image(data, verbose, profiles):
     elf, segments = parse_elf(data, verbose)
     if elf is None:
         return None
+    # parse_elf may have found the elf past a container header; segment offsets
+    # are relative to it, so read them from there too
+    data = data[elf['base']:]
 
     # a sec-elf fuse file names its fuses per soc; get the soc from the hash segment
     hp = elf['hash_phdr']
@@ -4988,11 +3350,16 @@ def inspect_image(data, verbose, profiles):
         print(c(YELLOW, "  No Hash Table Segment (unsigned image, or a non-MBN / TME container)."))
     else:
         seg = data[hp['offset']:hp['offset'] + hp['filesz']]
+        if len(seg) < 8:
+            section("Signing Info")
+            print(c(RED, f"  Hash Table Segment is {len(seg)} bytes, too short to read"
+                         f" its version from."))
+            return []
         ver = struct.unpack_from('<I', seg, 4)[0]
         parsers = {3: parse_v3, 5: parse_v5, 6: parse_v6, 7: parse_v7, 8: parse_v8}
         try:
             if ver in parsers:
-                all_roots = parsers[ver](seg)
+                all_roots = parsers[ver](seg, len(segments))
             else:
                 section("Hash Table Segment Header")
                 field("Version", ver)
